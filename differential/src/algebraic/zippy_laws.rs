@@ -9,7 +9,7 @@ use super::laws::zippy::*;
 
 pub fn laws() -> Vec<ZippyLaw> {
     vec![
-        // Zippy.lean:488
+        // Zippy.lean:478
         ZippyLaw {
             name: "union_idem",
             spaces: 1,
@@ -19,7 +19,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: union(s(0), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:490
+        // Zippy.lean:480
         ZippyLaw {
             name: "inter_idem",
             spaces: 1,
@@ -29,7 +29,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(s(0), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:492
+        // Zippy.lean:482
         ZippyLaw {
             name: "subtr_self",
             spaces: 1,
@@ -39,7 +39,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(s(0), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:495
+        // Zippy.lean:485
         ZippyLaw {
             name: "union_comm",
             spaces: 2,
@@ -49,7 +49,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: union(s(0), s(1)),
             rhs: union(s(1), s(0)),
         },
-        // Zippy.lean:497
+        // Zippy.lean:487
         ZippyLaw {
             name: "inter_comm",
             spaces: 2,
@@ -59,7 +59,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(s(0), s(1)),
             rhs: inter(s(1), s(0)),
         },
-        // Zippy.lean:499
+        // Zippy.lean:489
         ZippyLaw {
             name: "union_empty",
             spaces: 1,
@@ -69,7 +69,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: union(s(0), empty()),
             rhs: s(0),
         },
-        // Zippy.lean:502
+        // Zippy.lean:492
         ZippyLaw {
             name: "empty_union",
             spaces: 1,
@@ -79,7 +79,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: union(empty(), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:504
+        // Zippy.lean:494
         ZippyLaw {
             name: "inter_empty",
             spaces: 1,
@@ -89,7 +89,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(s(0), empty()),
             rhs: empty(),
         },
-        // Zippy.lean:507
+        // Zippy.lean:497
         ZippyLaw {
             name: "empty_inter",
             spaces: 1,
@@ -99,7 +99,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(empty(), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:509
+        // Zippy.lean:499
         ZippyLaw {
             name: "union_inter_distrib",
             spaces: 3,
@@ -109,7 +109,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(union(s(0), s(1)), s(2)),
             rhs: union(inter(s(0), s(2)), inter(s(1), s(2))),
         },
-        // Zippy.lean:513
+        // Zippy.lean:503
         ZippyLaw {
             name: "inter_union_distrib",
             spaces: 3,
@@ -119,7 +119,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(s(0), union(s(1), s(2))),
             rhs: union(inter(s(0), s(1)), inter(s(0), s(2))),
         },
-        // Zippy.lean:517
+        // Zippy.lean:507
         ZippyLaw {
             name: "empty_subtr",
             spaces: 1,
@@ -129,7 +129,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(empty(), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:520
+        // Zippy.lean:510
         ZippyLaw {
             name: "subtr_empty",
             spaces: 1,
@@ -139,7 +139,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(s(0), empty()),
             rhs: s(0),
         },
-        // Zippy.lean:523
+        // Zippy.lean:513
         ZippyLaw {
             name: "union_subtr_distrib",
             spaces: 3,
@@ -149,7 +149,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(union(s(0), s(1)), s(2)),
             rhs: union(subtr(s(0), s(2)), subtr(s(1), s(2))),
         },
-        // Zippy.lean:527
+        // Zippy.lean:517
         ZippyLaw {
             name: "subtr_union",
             spaces: 3,
@@ -159,7 +159,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(s(0), union(s(1), s(2))),
             rhs: subtr(subtr(s(0), s(1)), s(2)),
         },
-        // Zippy.lean:531
+        // Zippy.lean:521
         ZippyLaw {
             name: "union_assoc",
             spaces: 3,
@@ -169,7 +169,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: union(union(s(0), s(1)), s(2)),
             rhs: union(s(0), union(s(1), s(2))),
         },
-        // Zippy.lean:534
+        // Zippy.lean:524
         ZippyLaw {
             name: "inter_assoc",
             spaces: 3,
@@ -179,7 +179,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(inter(s(0), s(1)), s(2)),
             rhs: inter(s(0), inter(s(1), s(2))),
         },
-        // Zippy.lean:540
+        // Zippy.lean:530
         ZippyLaw {
             name: "singleton_subtr_singleton",
             spaces: 0,
@@ -189,7 +189,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: subtr(singleton(pv(0)), singleton(pv(1))),
             rhs: singleton(pv(0)),
         },
-        // Zippy.lean:545
+        // Zippy.lean:535
         ZippyLaw {
             name: "singleton_inter_singleton",
             spaces: 0,
@@ -199,7 +199,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: inter(singleton(pv(0)), singleton(pv(1))),
             rhs: empty(),
         },
-        // Zippy.lean:567
+        // Zippy.lean:557
         ZippyLaw {
             name: "wrap_empty",
             spaces: 0,
@@ -209,7 +209,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: wrap(pv(0), empty()),
             rhs: empty(),
         },
-        // Zippy.lean:571
+        // Zippy.lean:561
         ZippyLaw {
             name: "wrap_eps",
             spaces: 1,
@@ -219,7 +219,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: wrap(nil(), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:574
+        // Zippy.lean:564
         ZippyLaw {
             name: "wrap_singleton",
             spaces: 0,
@@ -229,7 +229,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: wrap(pv(0), singleton(pv(1))),
             rhs: singleton(app(pv(0), pv(1))),
         },
-        // Zippy.lean:578
+        // Zippy.lean:568
         ZippyLaw {
             name: "wrap_union",
             spaces: 2,
@@ -239,7 +239,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: wrap(pv(0), union(s(0), s(1))),
             rhs: union(wrap(pv(0), s(0)), wrap(pv(0), s(1))),
         },
-        // Zippy.lean:590
+        // Zippy.lean:580
         ZippyLaw {
             name: "unwrap_empty",
             spaces: 0,
@@ -249,7 +249,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(empty(), pv(0)),
             rhs: empty(),
         },
-        // Zippy.lean:593
+        // Zippy.lean:583
         ZippyLaw {
             name: "unwrap_eps",
             spaces: 1,
@@ -259,7 +259,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(s(0), nil()),
             rhs: s(0),
         },
-        // Zippy.lean:595
+        // Zippy.lean:585
         ZippyLaw {
             name: "unwrap_wrap",
             spaces: 1,
@@ -269,7 +269,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(wrap(pv(0), s(0)), pv(0)),
             rhs: s(0),
         },
-        // Zippy.lean:599
+        // Zippy.lean:589
         ZippyLaw {
             name: "unwrap_wrap_append",
             spaces: 1,
@@ -279,7 +279,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(wrap(app(pv(0), pv(1)), s(0)), pv(0)),
             rhs: wrap(pv(1), s(0)),
         },
-        // Zippy.lean:604
+        // Zippy.lean:594
         ZippyLaw {
             name: "unwrap_wrap_of_append",
             spaces: 1,
@@ -289,7 +289,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(wrap(pv(0), s(0)), app(pv(0), pv(1))),
             rhs: unwrap(s(0), pv(1)),
         },
-        // Zippy.lean:609
+        // Zippy.lean:599
         ZippyLaw {
             name: "unwrap_union",
             spaces: 2,
@@ -299,7 +299,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(union(s(0), s(1)), pv(0)),
             rhs: union(unwrap(s(0), pv(0)), unwrap(s(1), pv(0))),
         },
-        // Zippy.lean:612
+        // Zippy.lean:602
         ZippyLaw {
             name: "unwrap_unwrap",
             spaces: 1,
@@ -309,7 +309,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(unwrap(s(0), pv(0)), pv(1)),
             rhs: unwrap(s(0), app(pv(0), pv(1))),
         },
-        // Zippy.lean:615
+        // Zippy.lean:605
         ZippyLaw {
             name: "unwrap_wrap_ne",
             spaces: 1,
@@ -319,7 +319,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(wrap(cons(bv(0), nil()), s(0)), cons(bv(1), nil())),
             rhs: empty(),
         },
-        // Zippy.lean:638
+        // Zippy.lean:628
         ZippyLaw {
             name: "dropPrefix_eps",
             spaces: 0,
@@ -329,7 +329,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(pv(0)), nil()),
             rhs: singleton(pv(0)),
         },
-        // Zippy.lean:641
+        // Zippy.lean:631
         ZippyLaw {
             name: "dropPrefix_self",
             spaces: 0,
@@ -339,7 +339,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(pv(0)), pv(0)),
             rhs: singleton(nil()),
         },
-        // Zippy.lean:644
+        // Zippy.lean:634
         ZippyLaw {
             name: "dropPrefix_append",
             spaces: 0,
@@ -349,7 +349,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(app(pv(0), pv(1))), pv(0)),
             rhs: singleton(pv(1)),
         },
-        // Zippy.lean:647
+        // Zippy.lean:637
         ZippyLaw {
             name: "dropPrefix_descend",
             spaces: 0,
@@ -359,7 +359,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(app(pv(0), pv(2))), app(pv(0), pv(1))),
             rhs: unwrap(singleton(pv(2)), pv(1)),
         },
-        // Zippy.lean:654
+        // Zippy.lean:644
         ZippyLaw {
             name: "dropPrefix_miss_eps",
             spaces: 0,
@@ -369,7 +369,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(nil()), cons(bv(0), pv(0))),
             rhs: empty(),
         },
-        // Zippy.lean:657
+        // Zippy.lean:647
         ZippyLaw {
             name: "dropPrefix_miss_item",
             spaces: 0,
@@ -379,7 +379,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: unwrap(singleton(cons(bv(1), pv(1))), cons(bv(0), pv(0))),
             rhs: empty(),
         },
-        // Zippy.lean:670
+        // Zippy.lean:660
         ZippyLaw {
             name: "empty_composition",
             spaces: 1,
@@ -389,7 +389,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(empty(), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:674
+        // Zippy.lean:664
         ZippyLaw {
             name: "composition_empty",
             spaces: 1,
@@ -399,7 +399,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(s(0), empty()),
             rhs: empty(),
         },
-        // Zippy.lean:678
+        // Zippy.lean:668
         ZippyLaw {
             name: "union_composition",
             spaces: 3,
@@ -409,7 +409,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(union(s(0), s(1)), s(2)),
             rhs: union(composition(s(0), s(2)), composition(s(1), s(2))),
         },
-        // Zippy.lean:689
+        // Zippy.lean:679
         ZippyLaw {
             name: "composition_union",
             spaces: 3,
@@ -419,7 +419,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(s(0), union(s(1), s(2))),
             rhs: union(composition(s(0), s(1)), composition(s(0), s(2))),
         },
-        // Zippy.lean:700
+        // Zippy.lean:690
         ZippyLaw {
             name: "singleton_composition",
             spaces: 1,
@@ -429,7 +429,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(singleton(pv(0)), s(0)),
             rhs: wrap(pv(0), s(0)),
         },
-        // Zippy.lean:706
+        // Zippy.lean:696
         ZippyLaw {
             name: "singleton_union_composition",
             spaces: 2,
@@ -439,7 +439,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: composition(union(singleton(pv(0)), s(0)), s(1)),
             rhs: union(wrap(pv(0), s(1)), composition(s(0), s(1))),
         },
-        // Zippy.lean:721
+        // Zippy.lean:711
         ZippyLaw {
             name: "tailsUnion_empty",
             spaces: 0,
@@ -449,7 +449,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(empty()),
             rhs: empty(),
         },
-        // Zippy.lean:725
+        // Zippy.lean:715
         ZippyLaw {
             name: "tailsUnion_eps",
             spaces: 0,
@@ -459,7 +459,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(singleton(nil())),
             rhs: empty(),
         },
-        // Zippy.lean:730
+        // Zippy.lean:720
         ZippyLaw {
             name: "tailsUnion_cons",
             spaces: 0,
@@ -469,7 +469,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(singleton(cons(bv(0), pv(0)))),
             rhs: singleton(pv(0)),
         },
-        // Zippy.lean:735
+        // Zippy.lean:725
         ZippyLaw {
             name: "tailsUnion_item",
             spaces: 0,
@@ -479,7 +479,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(singleton(cons(bv(0), nil()))),
             rhs: singleton(nil()),
         },
-        // Zippy.lean:737
+        // Zippy.lean:727
         ZippyLaw {
             name: "tailsUnion_union",
             spaces: 2,
@@ -489,7 +489,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(union(s(0), s(1))),
             rhs: union(tails_union(s(0)), tails_union(s(1))),
         },
-        // Zippy.lean:748
+        // Zippy.lean:738
         ZippyLaw {
             name: "tailsUnion_wrap",
             spaces: 1,
@@ -499,7 +499,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(wrap(cons(bv(0), nil()), s(0))),
             rhs: s(0),
         },
-        // Zippy.lean:752
+        // Zippy.lean:742
         ZippyLaw {
             name: "tailsUnion_wrap_union",
             spaces: 2,
@@ -509,7 +509,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_union(union(wrap(cons(bv(0), nil()), s(0)), s(1))),
             rhs: union(s(0), tails_union(s(1))),
         },
-        // Zippy.lean:769
+        // Zippy.lean:759
         ZippyLaw {
             name: "tailsInter_of_head_empty",
             spaces: 1,
@@ -519,7 +519,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_inter(s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:796
+        // Zippy.lean:786
         ZippyLaw {
             name: "tailsInter_of_head_singleton",
             spaces: 1,
@@ -529,7 +529,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: tails_inter(s(0)),
             rhs: unwrap(s(0), cons(bv(0), nil())),
         },
-        // Zippy.lean:803
+        // Zippy.lean:793
         ZippyLaw {
             name: "restriction_empty_left",
             spaces: 1,
@@ -539,7 +539,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(empty(), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:806
+        // Zippy.lean:796
         ZippyLaw {
             name: "restriction_empty_right",
             spaces: 1,
@@ -549,7 +549,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(s(0), empty()),
             rhs: empty(),
         },
-        // Zippy.lean:810
+        // Zippy.lean:800
         ZippyLaw {
             name: "restriction_eps",
             spaces: 1,
@@ -559,7 +559,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(s(0), singleton(nil())),
             rhs: s(0),
         },
-        // Zippy.lean:814
+        // Zippy.lean:804
         ZippyLaw {
             name: "restriction_union",
             spaces: 3,
@@ -569,7 +569,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(s(0), union(s(1), s(2))),
             rhs: union(restriction(s(0), s(1)), restriction(s(0), s(2))),
         },
-        // Zippy.lean:825
+        // Zippy.lean:815
         ZippyLaw {
             name: "restriction_singleton",
             spaces: 1,
@@ -579,7 +579,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(s(0), singleton(pv(0))),
             rhs: wrap(pv(0), unwrap(s(0), pv(0))),
         },
-        // Zippy.lean:832
+        // Zippy.lean:822
         ZippyLaw {
             name: "restriction_self",
             spaces: 1,
@@ -589,7 +589,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: restriction(s(0), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:836
+        // Zippy.lean:826
         ZippyLaw {
             name: "head_empty",
             spaces: 0,
@@ -599,7 +599,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: head(empty()),
             rhs: empty(),
         },
-        // Zippy.lean:840
+        // Zippy.lean:830
         ZippyLaw {
             name: "head_eps",
             spaces: 0,
@@ -609,7 +609,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: head(singleton(nil())),
             rhs: empty(),
         },
-        // Zippy.lean:845
+        // Zippy.lean:835
         ZippyLaw {
             name: "head_union",
             spaces: 2,
@@ -619,7 +619,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: head(union(s(0), s(1))),
             rhs: union(head(s(0)), head(s(1))),
         },
-        // Zippy.lean:855
+        // Zippy.lean:845
         ZippyLaw {
             name: "head_cons",
             spaces: 0,
@@ -629,7 +629,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: head(singleton(cons(bv(0), pv(0)))),
             rhs: singleton(cons(bv(0), nil())),
         },
-        // Zippy.lean:859
+        // Zippy.lean:849
         ZippyLaw {
             name: "head_item",
             spaces: 0,
@@ -639,7 +639,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: head(singleton(cons(bv(0), nil()))),
             rhs: singleton(cons(bv(0), nil())),
         },
-        // Zippy.lean:862
+        // Zippy.lean:852
         ZippyLaw {
             name: "raffination_def",
             spaces: 2,
@@ -649,7 +649,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: raffination(s(0), s(1)),
             rhs: subtr(s(0), restriction(s(0), s(1))),
         },
-        // Zippy.lean:864
+        // Zippy.lean:854
         ZippyLaw {
             name: "raffination_self",
             spaces: 1,
@@ -659,7 +659,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: raffination(s(0), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:937
+        // Zippy.lean:927
         ZippyLaw {
             name: "iterC_empty",
             spaces: 1,
@@ -669,7 +669,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: iter_c(empty(), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:940
+        // Zippy.lean:930
         ZippyLaw {
             name: "iterC_eps",
             spaces: 1,
@@ -679,7 +679,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: iter_c(singleton(nil()), s(0)),
             rhs: empty(),
         },
-        // Zippy.lean:943
+        // Zippy.lean:933
         ZippyLaw {
             name: "iterC_cons",
             spaces: 1,
@@ -689,7 +689,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: iter_c(singleton(cons(bv(0), pv(0))), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:946
+        // Zippy.lean:936
         ZippyLaw {
             name: "iterC_item",
             spaces: 1,
@@ -699,7 +699,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: iter_c(singleton(cons(bv(0), nil())), s(0)),
             rhs: s(0),
         },
-        // Zippy.lean:948
+        // Zippy.lean:938
         ZippyLaw {
             name: "iterC_union",
             spaces: 3,
@@ -736,54 +736,54 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   Zippy.lean:248 mem_unwrap: conclusion is not an equation of spaces (Iff)
 //   Zippy.lean:251 mem_keys: conclusion is not an equation of spaces (Iff)
 //   Zippy.lean:256 mem_ofList: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:270 mem_childMask: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:286 mem_foldl_union: binder α : Type
-//   Zippy.lean:304 mem_foldl_inter: binder α : Type
-//   Zippy.lean:316 mem_restriction: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:337 mem_composition_step: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:358 mem_composition: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:385 mem_head: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:392 mem_child: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:396 mem_tailsUnion: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:403 mem_tailsInter: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:426 mem_iterH: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:438 mem_iter: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:446 mem_iterC: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:452 mem_raffination: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:466 elemP_empty: conclusion is not an equation of spaces (¬)
-//   Zippy.lean:468 elemP_singleton: conclusion is not an equation of spaces (Membership.mem)
-//   Zippy.lean:470 elemP_singleton_ne: conclusion is not an equation of spaces (¬)
-//   Zippy.lean:472 elemP_union: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:474 elemP_inter: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:476 elemP_subtr: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:553 concat_eps: conclusion is not an equation of spaces (equation of PathMapModel.Path)
-//   Zippy.lean:555 eps_concat: conclusion is not an equation of spaces (equation of PathMapModel.Path)
-//   Zippy.lean:557 concat_assoc: conclusion is not an equation of spaces (equation of PathMapModel.Path)
-//   Zippy.lean:623 unwrap_singleton: mentions PrunedModel.Zippy.unwrap_singleton.match_1
-//   Zippy.lean:651 dropPrefix_miss: hypothesis is a ∀
-//   Zippy.lean:760 enumHeads_iff: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:778 tailsInter_eq_foldl: hypothesis mentions PrunedModel.Zippy.EnumHeads
-//   Zippy.lean:877 iter_def: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:880 iterH_empty: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:885 iterH_union: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:896 iterH_item: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:904 iter_not_union_source: conclusion is not an equation of spaces (¬)
-//   Zippy.lean:974 union_eq_right_iff: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:983 IsLeastPostFix.init: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:985 IsLeastPostFix.post: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:987 IsLeastPostFix.park: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:990 IsLeastPostFix.unique: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:997 fix_self: conclusion is not an equation of spaces (PrunedModel.Zippy.IsLeastPostFix)
-//   Zippy.lean:1010 init_le_kleene: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:1016 kleene_isLeastPostFix: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
-//   Zippy.lean:1046 joinInto_eq_union: mentions PrunedModel.PZip.trie
-//   Zippy.lean:1052 restrict_eq_restriction: mentions PrunedModel.PZip.trie
-//   Zippy.lean:1056 insertPrefix_eq_wrap: mentions PrunedModel.PZip.trie
-//   Zippy.lean:1072 mem_kPaths_one: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:1094 joinKPathInto_one_eq_tailsUnion: mentions PrunedModel.PZip.trie
-//   Zippy.lean:1110 mem_meet: conclusion is not an equation of spaces (Iff)
-//   Zippy.lean:1113 foldl_meetStep_eq_none: binder L : List PathMapModel.Path
-//   Zippy.lean:1120 mem_foldl_meetStep: binder L : List PathMapModel.Path
-//   Zippy.lean:1141 meetKPathInto_one_eq_tailsInter: mentions PrunedModel.PZip.trie
-//   Zippy.lean:1259 fix_ab: conclusion is not an equation of spaces (PrunedModel.Zippy.IsLeastPostFix)
-//   Zippy.lean:1268 fix_not_too_small: conclusion is not an equation of spaces (¬)
+//   Zippy.lean:260 mem_childMask: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:276 mem_foldl_union: binder α : Type
+//   Zippy.lean:294 mem_foldl_inter: binder α : Type
+//   Zippy.lean:306 mem_restriction: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:327 mem_composition_step: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:348 mem_composition: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:375 mem_head: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:382 mem_child: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:386 mem_tailsUnion: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:393 mem_tailsInter: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:416 mem_iterH: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:428 mem_iter: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:436 mem_iterC: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:442 mem_raffination: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:456 elemP_empty: conclusion is not an equation of spaces (¬)
+//   Zippy.lean:458 elemP_singleton: conclusion is not an equation of spaces (Membership.mem)
+//   Zippy.lean:460 elemP_singleton_ne: conclusion is not an equation of spaces (¬)
+//   Zippy.lean:462 elemP_union: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:464 elemP_inter: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:466 elemP_subtr: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:543 concat_eps: conclusion is not an equation of spaces (equation of PathMapModel.Path)
+//   Zippy.lean:545 eps_concat: conclusion is not an equation of spaces (equation of PathMapModel.Path)
+//   Zippy.lean:547 concat_assoc: conclusion is not an equation of spaces (equation of PathMapModel.Path)
+//   Zippy.lean:613 unwrap_singleton: mentions PrunedModel.Zippy.unwrap_singleton.match_1
+//   Zippy.lean:641 dropPrefix_miss: hypothesis is a ∀
+//   Zippy.lean:750 enumHeads_iff: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:768 tailsInter_eq_foldl: hypothesis mentions PrunedModel.Zippy.EnumHeads
+//   Zippy.lean:867 iter_def: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:870 iterH_empty: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:875 iterH_union: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:886 iterH_item: binder body : UInt8 → PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:894 iter_not_union_source: conclusion is not an equation of spaces (¬)
+//   Zippy.lean:964 union_eq_right_iff: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:973 IsLeastPostFix.init: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:975 IsLeastPostFix.post: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:977 IsLeastPostFix.park: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:980 IsLeastPostFix.unique: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:987 fix_self: conclusion is not an equation of spaces (PrunedModel.Zippy.IsLeastPostFix)
+//   Zippy.lean:1000 init_le_kleene: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:1006 kleene_isLeastPostFix: binder F : PrunedModel.Zippy.Space → PrunedModel.Zippy.Space
+//   Zippy.lean:1036 joinInto_eq_union: mentions PrunedModel.PZip.trie
+//   Zippy.lean:1042 restrict_eq_restriction: mentions PrunedModel.PZip.trie
+//   Zippy.lean:1046 insertPrefix_eq_wrap: mentions PrunedModel.PZip.trie
+//   Zippy.lean:1062 mem_kPaths_one: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:1084 joinKPathInto_one_eq_tailsUnion: mentions PrunedModel.PZip.trie
+//   Zippy.lean:1100 mem_meet: conclusion is not an equation of spaces (Iff)
+//   Zippy.lean:1103 foldl_meetStep_eq_none: binder L : List PathMapModel.Path
+//   Zippy.lean:1110 mem_foldl_meetStep: binder L : List PathMapModel.Path
+//   Zippy.lean:1131 meetKPathInto_one_eq_tailsInter: mentions PrunedModel.PZip.trie
+//   Zippy.lean:1249 fix_ab: conclusion is not an equation of spaces (PrunedModel.Zippy.IsLeastPostFix)
+//   Zippy.lean:1258 fix_not_too_small: conclusion is not an equation of spaces (¬)
