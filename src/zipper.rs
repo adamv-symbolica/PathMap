@@ -24,6 +24,7 @@ pub use crate::overlay_zipper::{OverlayZipper};
 pub use crate::prefix_zipper::{PrefixZipper};
 pub use crate::path_tracker::{PathTracker};
 pub use crate::empty_zipper::{EmptyZipper};
+pub use crate::floating_zipper::Floating;
 pub use crate::subtract_zipper::{SubtractZipper};
 pub use crate::poly_zipper::{PolyZipper, PolyZipperExplicit};
 pub use crate::dependent_zipper::DependentProductZipperG;
@@ -92,7 +93,7 @@ pub trait ZipperValuesAt<V>: ZipperValues<V> {
     /// map.insert(b"config/network/host", 127);
     ///
     /// let mut zipper = map.read_zipper();
-    /// zipper.descend_to(b"config/");
+    /// assert!(zipper.try_descend_to(b"config/"));
     ///
     /// // Query descendant values without moving the focus
     /// assert_eq!(zipper.val_at(b"network/port"), Some(&8080));
@@ -112,8 +113,6 @@ pub trait ZipperForking<V> {
 
     /// Returns a new read-only Zipper, with the new zipper's root being at the zipper's current focus
     ///
-    /// Returns `None` if the focus path does not exist.
-    ///
     /// The child zipper's [`root_prefix_path`](ZipperAbsolutePath::root_prefix_path) is based on
     /// the parent zipper's [`origin_path`](ZipperAbsolutePath::origin_path).
     ///
@@ -121,7 +120,7 @@ pub trait ZipperForking<V> {
     /// from the parent, to construct a read zipper when you have another zipper type, or to cheaply
     /// create a zipper you can pass to a function that takes ownership.  Often however, you want to
     /// clone the parent zipper instead.
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>>;
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a>;
 }
 
 /// Methods for zippers that can access concrete subtries
@@ -185,7 +184,7 @@ pub trait ZipperMoving: Zipper {
     /// Returns the byte that was last descended to reach the zipper's focus, or `None` if that
     /// byte is unavailable
     ///
-    /// After a movement that descends one byte, such as [`descend_to_byte`](ZipperMoving::descend_to_byte)
+    /// After a movement that descends one byte, such as [`descend_to_byte`](ZipperFloating::descend_to_byte)
     /// or [`descend_first_byte`](ZipperMoving::descend_first_byte), this returns that byte.
     ///
     /// When [`at_root`](ZipperMoving::at_root) returns `true`, the return value is unspecified.  A
@@ -208,14 +207,32 @@ pub trait ZipperMoving: Zipper {
     //GOAT! This doesn't belong here.  Should be a function that uses a non-side-effect catamorphism
     fn val_count(&self) -> usize;
 
-    /// Moves the zipper deeper into the trie, to the `key` specified relative to the current zipper focus
-    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K);
+    /// Descends by the whole relative path if it exists. On failure, leaves the focus in place.
+    fn try_descend_to<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
+        let k = k.as_ref();
+        if k.is_empty() {
+            return self.path_exists();
+        }
 
-    /// Fused [`descend_to`](ZipperMoving::descend_to) and [`path_exists`](Zipper::path_exists).  Moves the
-    /// focus and returns whether or not the path exists at the new focus location
-    fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
-        self.descend_to(k);
-        self.path_exists()
+        let descended = self.descend_to_existing(k);
+        if descended == k.len() {
+            true
+        } else {
+            self.ascend(descended);
+            false
+        }
+    }
+
+    /// Descends one byte to a known child of the current focus.
+    /// Use [Self::descend_to_existing_byte] when the byte may be missing.
+    ///
+    /// # Safety
+    ///
+    /// The current focus's child mask must contain `k`.
+    #[inline]
+    unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
+        let descended = self.descend_to_existing_byte(k);
+        debug_assert!(descended);
     }
 
     /// Moves the zipper deeper into the trie, following the path specified by `k`, relative to the current
@@ -228,10 +245,8 @@ pub trait ZipperMoving: Zipper {
         let k = k.as_ref();
         let mut i = 0;
         while i < k.len() {
-            self.descend_to_byte(k[i]);
-            if !self.path_exists() {
-                self.ascend_byte();
-                return i
+            if !self.descend_to_existing_byte(k[i]) {
+                return i;
             }
             i += 1
         }
@@ -250,10 +265,8 @@ pub trait ZipperMoving: Zipper {
         let k = k.as_ref();
         let mut i = 0;
         while i < k.len() {
-            self.descend_to_byte(k[i]);
-            if !self.path_exists() {
-                self.ascend_byte();
-                return i
+            if !self.descend_to_existing_byte(k[i]) {
+                return i;
             }
             i += 1;
             if self.is_val() {
@@ -269,24 +282,10 @@ pub trait ZipperMoving: Zipper {
         self.descend_to_val(k)
     }
 
-    /// Moves the zipper one byte deeper into the trie.  Identical in effect to [descend_to](Self::descend_to)
-    /// with a 1-byte key argument
-    fn descend_to_byte(&mut self, k: u8) {
-        self.descend_to(&[k])
-    }
-
     /// Moves the zipper one byte deeper into the trie, if the specified path byte exists in the [`child_mask`](Zipper::child_mask).
     ///
     /// Returns `true` if the zipper's focus moved and `false` if it is still at the original location.
-    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
-        self.descend_to_byte(k);
-        if self.path_exists() {
-            true
-        } else {
-            self.ascend_byte();
-            false
-        }
-    }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool;
 
     /// Descends the zipper's focus one byte into a child branch uniquely identified by `child_idx`
     ///
@@ -303,7 +302,8 @@ pub trait ZipperMoving: Zipper {
                 return None
             }
         };
-        self.descend_to_byte(child_byte);
+        // SAFETY: The byte was selected from this focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(child_byte) };
         debug_assert!(self.path_exists());
         Some(child_byte)
     }
@@ -428,12 +428,13 @@ pub trait ZipperMoving: Zipper {
         let mask = self.child_mask();
         match mask.next_bit(cur_byte) {
             Some(byte) => {
-                self.descend_to_byte(byte);
+                // SAFETY: The byte was selected from the parent's child mask.
+                unsafe { self.descend_to_byte_unchecked(byte) };
                 debug_assert!(self.path_exists());
                 Some(byte)
             },
             None => {
-                self.descend_to_byte(cur_byte);
+                self.descend_to_existing_byte(cur_byte);
                 None
             }
         }
@@ -454,12 +455,13 @@ pub trait ZipperMoving: Zipper {
         let mask = self.child_mask();
         match mask.prev_bit(cur_byte) {
             Some(byte) => {
-                self.descend_to_byte(byte);
+                // SAFETY: The byte was selected from the parent's child mask.
+                unsafe { self.descend_to_byte_unchecked(byte) };
                 debug_assert!(self.path_exists());
                 Some(byte)
             },
             None => {
-                self.descend_to_byte(cur_byte);
+                self.descend_to_existing_byte(cur_byte);
                 None
             }
         }
@@ -675,11 +677,11 @@ impl<A: PathObserver, B: PathObserver> PathObserver for (A, B) {
 /// This lets a composite zipper keep a second zipper in step with a movement made by the first,
 /// without needing to buffer the bytes that were moved over.
 ///
-/// NOTE: the mirrored zipper is moved with [`descend_to`](ZipperMoving::descend_to), so it will
+/// NOTE: the mirrored zipper is moved with [`descend_to`](ZipperFloating::descend_to), so it will
 /// follow the movement even where that leads off the end of its own trie.
 pub struct MirrorPathObserver<'z, Z>(pub &'z mut Z);
 
-impl<Z: ZipperMoving> PathObserver for MirrorPathObserver<'_, Z> {
+impl<Z: ZipperFloating> PathObserver for MirrorPathObserver<'_, Z> {
     #[inline]
     fn descend_to(&mut self, path: &[u8]) {
         self.0.descend_to(path);
@@ -1303,10 +1305,46 @@ pub trait ZipperPath: ZipperMoving {
     /// returns `true`, and a non-zero-length slice when it returns `false`.
     fn path(&self) -> &[u8];
 
+    /// Moves to the deepest existing prefix of `path`, relative to this zipper's root.
+    ///
+    /// Returns the number of bytes shared by the old and new paths. If even the root
+    /// is missing, leaves the focus at the root and returns zero.
+    fn move_to_existing_path<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
+        let path = path.as_ref();
+        let mut overlap = find_prefix_overlap(path, self.path());
+        self.ascend(self.path().len() - overlap);
+        while !self.path_exists() && self.ascend_byte() {
+            overlap -= 1;
+        }
+        self.descend_to_existing(&path[overlap..]);
+        overlap
+    }
+
+}
+
+/// Movement to arbitrary paths, including paths that do not exist.
+pub trait ZipperFloating: ZipperMoving {
+    /// Moves the zipper deeper into the trie, to the `key` specified relative to the current zipper focus
+    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K);
+
+    /// Fused [`descend_to`](ZipperFloating::descend_to) and [`path_exists`](Zipper::path_exists).  Moves the
+    /// focus and returns whether or not the path exists at the new focus location
+    fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
+        self.descend_to(k);
+        self.path_exists()
+    }
+
+    /// Moves the zipper one byte deeper into the trie.  Identical in effect to [descend_to](Self::descend_to)
+    /// with a 1-byte key argument
+    fn descend_to_byte(&mut self, k: u8) {
+        self.descend_to(&[k])
+    }
+
     /// Moves the zipper's focus to a specific location specified by `path`, relative to the zipper's root
     ///
     /// Returns the number of bytes shared between the old and new location
-    fn move_to_path<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
+    fn move_to_path<K: AsRef<[u8]>>(&mut self, path: K) -> usize
+    where Self: ZipperPath {
         let path = path.as_ref();
         let p = self.path();
         let overlap = find_prefix_overlap(path, p);
@@ -1321,6 +1359,27 @@ pub trait ZipperPath: ZipperMoving {
             overlap
         }
     }
+}
+
+pub(crate) fn probe_existing_byte<Z: ZipperFloating + ?Sized>(z: &mut Z, byte: u8) -> bool {
+    z.descend_to_byte(byte);
+    if z.path_exists() {
+        true
+    } else {
+        z.ascend_byte();
+        false
+    }
+}
+
+pub(crate) fn floating_sibling<Z: ZipperFloating + ?Sized>(z: &mut Z, next: bool) -> Option<u8> {
+    let byte = z.focus_byte()?;
+    if !z.ascend_byte() {
+        return None;
+    }
+    let mask = z.child_mask();
+    let sibling = if next { mask.next_bit(byte) } else { mask.prev_bit(byte) };
+    z.descend_to_byte(sibling.unwrap_or(byte));
+    sibling
 }
 
 /// An interface for a [Zipper] to support accessing the full path buffer used to create the zipper
@@ -1442,7 +1501,6 @@ macro_rules! zipper_impl_lens {
     };
     (ZipperPath $s: ident => $e:expr) => {
         #[inline] fn path(&$s) -> &[u8] { $e.path() }
-        fn move_to_path<K: AsRef<[u8]>>(&mut $s, path: K) -> usize { $e.move_to_path(path) }
     };
     (Zipper $s: ident => $e:expr) => {
         #[inline] fn path_exists(&$s) -> bool { $e.path_exists() }
@@ -1457,7 +1515,7 @@ macro_rules! zipper_impl_lens {
         fn val_at<K: AsRef<[u8]>>(&$s, path: K) -> Option<&V> { $e.val_at(path) }
     };
     (ZipperForking $s: ident => $e:expr) => {
-        fn fork_read_zipper<'a>(&'a $s) -> Option<Self::ReadZipperT<'a>> { $e.fork_read_zipper() }
+        fn fork_read_zipper<'a>(&'a $s) -> Self::ReadZipperT<'a> { $e.fork_read_zipper() }
     };
     (ZipperSubtries $s: ident => $e:expr) => {
         fn native_subtries(&$s) -> bool { $e.native_subtries() }
@@ -1465,17 +1523,21 @@ macro_rules! zipper_impl_lens {
         fn trie_ref(&$s) -> Option<TrieRef<'_, V, A>> { $e.trie_ref() }
         fn alloc(&$s) -> A { $e.alloc() }
     };
+    (ZipperFloating $s: ident => $e:expr) => {
+        fn descend_to<K: AsRef<[u8]>>(&mut $s, k: K) { $e.descend_to(k) }
+        fn descend_to_check<K: AsRef<[u8]>>(&mut $s, k: K) -> bool { $e.descend_to_check(k) }
+        fn descend_to_byte(&mut $s, k: u8) { $e.descend_to_byte(k) }
+    };
     (ZipperMoving $s: ident => $e:expr) => {
         #[inline] fn depth(&$s) -> usize { $e.depth() }
         fn at_root(&$s) -> bool { $e.at_root() }
         #[inline] fn focus_byte(&$s) -> Option<u8> { $e.focus_byte() }
         fn reset(&mut $s) { $e.reset() }
         fn val_count(&$s) -> usize { $e.val_count() }
-        fn descend_to<K: AsRef<[u8]>>(&mut $s, k: K) { $e.descend_to(k) }
-        fn descend_to_check<K: AsRef<[u8]>>(&mut $s, k: K) -> bool { $e.descend_to_check(k) }
         fn descend_to_existing<K: AsRef<[u8]>>(&mut $s, k: K) -> usize { $e.descend_to_existing(k) }
+        #[inline] fn try_descend_to<K: AsRef<[u8]>>(&mut $s, k: K) -> bool { $e.try_descend_to(k) }
+        #[inline] unsafe fn descend_to_byte_unchecked(&mut $s, k: u8) { unsafe { $e.descend_to_byte_unchecked(k) } }
         fn descend_to_val<K: AsRef<[u8]>>(&mut $s, k: K) -> usize { $e.descend_to_val(k) }
-        fn descend_to_byte(&mut $s, k: u8) { $e.descend_to_byte(k) }
         fn descend_to_existing_byte(&mut $s, k: u8) -> bool { $e.descend_to_existing_byte(k) }
         fn descend_indexed_byte(&mut $s, child_idx: usize) -> Option<u8> { $e.descend_indexed_byte(child_idx) }
         fn descend_first_byte(&mut $s) -> Option<u8> { $e.descend_first_byte() }
@@ -1534,6 +1596,7 @@ macro_rules! zipper_impl_lens {
 impl <Z : Zipper> Zipper for Box<Z> { zipper_impl_lens!(Zipper self => (**self)); }
 impl <Z : ZipperAbsolutePath> ZipperAbsolutePath for Box<Z> { zipper_impl_lens!(ZipperAbsolutePath self => (**self)); }
 impl <Z : ZipperMoving> ZipperMoving for Box<Z> { zipper_impl_lens!(ZipperMoving self => (**self)); }
+impl <Z : ZipperFloating> ZipperFloating for Box<Z> { zipper_impl_lens!(ZipperFloating self => (**self)); }
 impl <Z : ZipperPath> ZipperPath for Box<Z> { zipper_impl_lens!(ZipperPath self => (**self)); }
 impl <Z : ZipperIteration> ZipperIteration for Box<Z> { zipper_impl_lens!(ZipperIteration self => (**self)); }
 impl <V, Z : ZipperValues<V>> ZipperValues<V> for Box<Z> { zipper_impl_lens!(ZipperValues self => (**self)); }
@@ -1553,6 +1616,7 @@ impl<'a, V: Clone + Send + Sync, Z, A: Allocator> ZipperReadOnlyPriv<'a, V, A> f
 impl <Z : Zipper> Zipper for &mut Z { zipper_impl_lens!(Zipper self => (**self)); }
 impl <Z : ZipperAbsolutePath> ZipperAbsolutePath for &mut Z { zipper_impl_lens!(ZipperAbsolutePath self => (**self)); }
 impl <Z : ZipperMoving> ZipperMoving for &mut Z { zipper_impl_lens!(ZipperMoving self => (**self)); }
+impl <Z : ZipperFloating> ZipperFloating for &mut Z { zipper_impl_lens!(ZipperFloating self => (**self)); }
 impl <Z : ZipperPath> ZipperPath for &mut Z { zipper_impl_lens!(ZipperPath self => (**self)); }
 impl <Z : ZipperIteration> ZipperIteration for &mut Z { zipper_impl_lens!(ZipperIteration self => (**self)); }
 impl <V, Z : ZipperValues<V>> ZipperValues<V> for &mut Z { zipper_impl_lens!(ZipperValues self => (**self)); }
@@ -1624,9 +1688,9 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for ReadZipperTracked<'_, '_, V, A>{
     type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
-        let forked_zipper = self.z.fork_read_zipper()?;
-        Some(Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper))
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        let forked_zipper = self.z.fork_read_zipper();
+        Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper)
     }
 }
 
@@ -1650,17 +1714,17 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyP
 
 impl<'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> ReadZipperTracked<'a, 'path, V, A> {
     /// See [ReadZipperCore::new_isolated_in]
-    pub(crate) fn new_isolated_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Self {
-        Self { z: ReadZipperCore::new_isolated_in(root_node, path, root_val, alloc), tracker }
+    pub(crate) fn new_isolated_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Option<Self> {
+        Some(Self { z: ReadZipperCore::new_isolated_in(root_node, path, root_val, alloc)?, tracker })
     }
     /// See [ReadZipperCore::new_isolated_cloned_path_in]
-    pub(crate) fn new_isolated_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Self {
-        Self { z: ReadZipperCore::new_isolated_cloned_path_in(root_node, path, root_val, alloc), tracker }
+    pub(crate) fn new_isolated_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Option<Self> {
+        Some(Self { z: ReadZipperCore::new_isolated_cloned_path_in(root_node, path, root_val, alloc)?, tracker })
     }
     /// See [ReadZipperCore::new_with_node_and_cloned_path]
-    pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Self {
-        let core = ReadZipperCore::new_with_node_and_cloned_path_in(root_node, owned_root, path, root_prefix_len, root_key_start, root_val, alloc);
-        Self { z: core, tracker }
+    pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A, tracker: Option<ZipperTracker<TrackingRead>>) -> Option<Self> {
+        let core = ReadZipperCore::new_with_node_and_cloned_path_in(root_node, owned_root, path, root_prefix_len, root_key_start, root_val, alloc)?;
+        Some(Self { z: core, tracker })
     }
 
     /// Consumes the zipper and returns its reusable traversal buffers.
@@ -1733,9 +1797,9 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for ReadZipper
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for ReadZipperUntracked<'_, '_, V, A> {
     type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
-        let forked_zipper = self.z.fork_read_zipper()?;
-        Some(Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper))
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        let forked_zipper = self.z.fork_read_zipper();
+        Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper)
     }
 }
 
@@ -1774,9 +1838,9 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
 
 impl<'a, 'path, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ReadZipperUntracked<'a, 'path, V, A> {
     /// See [ReadZipperCore::new_with_node_and_path]
-    pub(crate) fn new_with_node_and_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Self {
-        let core = ReadZipperCore::new_with_node_and_path_in(root_node, false, path, root_prefix_len, root_key_start, root_val, alloc);
-        Self { z: core }
+    pub(crate) fn new_with_node_and_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Option<Self> {
+        let core = ReadZipperCore::new_with_node_and_path_in(root_node, false, path, root_prefix_len, root_key_start, root_val, alloc)?;
+        Some(Self { z: core })
     }
     /// See [ReadZipperCore::new_with_node_and_path_internal]
     pub(crate) fn new_with_node_and_path_internal_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Self {
@@ -1784,9 +1848,9 @@ impl<'a, 'path, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ReadZipp
         Self { z: core }
     }
     /// See [ReadZipperCore::new_with_node_and_cloned_path]
-    pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Self {
-        let core = ReadZipperCore::new_with_node_and_cloned_path_in(root_node, false, path, root_prefix_len, root_key_start, root_val, alloc);
-        Self { z: core }
+    pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Option<Self> {
+        let core = ReadZipperCore::new_with_node_and_cloned_path_in(root_node, false, path, root_prefix_len, root_key_start, root_val, alloc)?;
+        Some(Self { z: core })
     }
     /// Makes a new `ReadZipperUntracked` for use in the implementation of [ZipperForking::fork_read_zipper].
     /// Forked zippers never need to be tracked because they are always fully covered by their parent's permissions
@@ -1877,21 +1941,23 @@ pub struct ReadZipperOwned<V: Clone + Send + Sync + 'static, A: Allocator + 'sta
 impl<V: 'static + Clone + Send + Sync + Unpin, A: Allocator> Clone for ReadZipperOwned<V, A> {
     fn clone(&self) -> Self {
         let new_map = (**self.map).clone();
-        Self::new_with_map(new_map, self.root_prefix_path())
+        Self::new_with_map(new_map, self.root_prefix_path()).ok().expect("cloned root must exist")
     }
 }
 
 impl<V: 'static + Clone + Send + Sync + Unpin, A: Allocator> ReadZipperOwned<V, A> {
     /// See [ReadZipperCore::new_with_node_and_cloned_path]
-    pub(crate) fn new_with_map<K: AsRef<[u8]>>(map: PathMap<V, A>, path: K) -> Self {
+    pub(crate) fn new_with_map<K: AsRef<[u8]>>(map: PathMap<V, A>, path: K) -> Result<Self, PathMap<V, A>> {
         map.ensure_root();
         let alloc = map.alloc.clone();
         let path = path.as_ref();
         let map = MaybeDangling::new(Box::new(map));
         let root_ref = unsafe{ &*(*map).root.get() }.as_ref().unwrap();
         let root_val = Option::as_ref( unsafe{ &*(*map).root_val.get() } );
-        let core = ReadZipperCore::new_with_node_and_cloned_path_in(root_ref, true, path, path.len(), 0, root_val, alloc);
-        Self { map, z: Box::new(core) }
+        match ReadZipperCore::new_with_node_and_cloned_path_in(root_ref, true, path, path.len(), 0, root_val, alloc) {
+            Some(core) => Ok(Self { map, z: Box::new(core) }),
+            None => Err(*MaybeDangling::into_inner(map)),
+        }
     }
     /// Consumes the zipper and returns a map contained within the zipper
     pub fn into_map(self) -> PathMap<V, A> {
@@ -1929,9 +1995,9 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for ReadZip
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for ReadZipperOwned<V, A> {
     type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
-        let forked_zipper = self.z.fork_read_zipper()?;
-        Some(Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper))
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        let forked_zipper = self.z.fork_read_zipper();
+        Self::ReadZipperT::new_forked_with_inner_zipper(forked_zipper)
     }
 }
 
@@ -2195,14 +2261,7 @@ pub(crate) mod read_zipper_core {
 
     impl<V: Clone + Send + Sync + Unpin, A: Allocator> Zipper for ReadZipperCore<'_, '_, V, A> {
         #[inline]
-        fn path_exists(&self) -> bool {
-            let key = self.node_key();
-            if key.len() > 0 {
-                self.focus_node.node_contains_partial_key(key)
-            } else {
-                true
-            }
-        }
+        fn path_exists(&self) -> bool { true }
         fn is_val(&self) -> bool {
             self.is_val_internal()
         }
@@ -2227,13 +2286,13 @@ pub(crate) mod read_zipper_core {
 
     impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for ReadZipperCore<'_, '_, V, A> {
         type ReadZipperT<'a> = ReadZipperCore<'a, 'a, V, A> where Self: 'a;
-        fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
+        fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
             timed_span!(ForkReadZipper, COUNTERS);
-            if !self.path_exists() { return None; }
+            debug_assert!(self.focus_exists());
             let new_root_val = self.val();
             let new_root_path = self.origin_path();
             let new_root_key_start = new_root_path.len() - self.node_key().len();
-            Some(Self::ReadZipperT::new_with_node_and_path_internal_in(OwnedOrBorrowed::Borrowed(self.focus_parent()), new_root_path, new_root_key_start, new_root_val, self.alloc.clone()))
+            Self::ReadZipperT::new_with_node_and_path_internal_in(OwnedOrBorrowed::Borrowed(self.focus_parent()), new_root_path, new_root_key_start, new_root_val, self.alloc.clone())
         }
     }
 
@@ -2348,39 +2407,36 @@ pub(crate) mod read_zipper_core {
                 }
             }
         }
-        fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
-            timed_span!(DescendTo, COUNTERS);
+
+
+        #[inline]
+        fn try_descend_to<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
             let k = k.as_ref();
-            if k.len() == 0 {
-                return //Zero-length path is a no-op
+            match k {
+                [] => return true,
+                [byte] => return self.descend_to_existing_byte(*byte),
+                _ => {}
             }
-
             self.prepare_buffers();
-            debug_assert!(self.is_regularized());
-
-            self.descend_to_internal(k);
-        }
-
-        fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
-            let k = k.as_ref();
-            if k.len() == 0 {
-                return self.path_exists() //Zero-length path is a no-op
-            }
-
-            self.prepare_buffers();
-            debug_assert!(self.is_regularized());
-
-            let (borrowed_self, key) = self.descend_to_internal(k);
-            if key.len() == 0 {
-                debug_assert!(self.path_exists());
+            let path_len = self.prefix_buf.len();
+            let ancestors_len = self.ancestors.len();
+            let key_start = self.node_key_start();
+            let (node, key_start) = self.stage_descent(k, key_start);
+            let key = &self.prefix_buf[key_start..];
+            if key.is_empty() || node.node_contains_partial_key(key) {
+                *self.focus_node = node;
+                self.focus_iter_token = NODE_ITER_INVALID;
                 true
             } else {
-                borrowed_self.focus_node.node_contains_partial_key(key)
+                // The node and iteration token are still at the original focus.
+                self.prefix_buf.truncate(path_len);
+                self.ancestors.truncate(ancestors_len);
+                false
             }
         }
 
         #[inline]
-        fn descend_to_byte(&mut self, k: u8) {
+        unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
             timed_span!(DescendToByte, COUNTERS);
             self.prepare_buffers();
             debug_assert!(self.is_regularized());
@@ -2392,7 +2448,9 @@ pub(crate) mod read_zipper_core {
                 self.ancestors.push((*self.focus_node, self.focus_iter_token, self.prefix_buf.len()));
                 *self.focus_node = next_node;
             }
+            debug_assert!(self.focus_exists());
         }
+
 
         #[inline]
         fn descend_to_existing_byte(&mut self, k: u8) -> bool {
@@ -2456,10 +2514,7 @@ pub(crate) mod read_zipper_core {
             if new_tok != NODE_ITER_FINISHED {
                 let node_key = self.node_key();
                 let byte_idx = node_key.len();
-                //`iter_token_for_path` positions a lower-bound cursor, so when the focus is on a
-                // non-existent path the item we get back may belong to a sibling.  Descending into
-                // it would splice a foreign byte onto the focus, so only descend when the item
-                // actually continues the path we're on.
+                // The lower-bound cursor can yield a sibling when the focus has no descendants.
                 if byte_idx >= key_bytes.len() || !starts_with(key_bytes, node_key) {
                     debug_assert!(self.is_regularized());
                     return None; //We can't go any deeper down this path
@@ -2491,65 +2546,11 @@ pub(crate) mod read_zipper_core {
 
         fn descend_until_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
             timed_span!(DescendUntil, COUNTERS);
-            debug_assert!(self.is_regularized());
-            let mut moved = false;
-            while self.child_count() == 1 {
-                moved = true;
-                self.descend_first(obs);
-                if self.is_val_internal() {
-                    break;
-                }
-            }
-            moved
+            self.descend_single_child_run::<false, _>(0, obs)
         }
 
         fn descend_until_max_bytes_observed<Obs: PathObserver>(&mut self, max_bytes: usize, obs: &mut Obs) -> bool {
-            if max_bytes == 0 {
-                return false;
-            }
-            debug_assert!(self.is_regularized());
-            let mut remaining = max_bytes;
-            let mut moved = false;
-            while self.child_count() == 1 && remaining > 0 {
-                self.prepare_buffers();
-                let (prefix_opt, child_node_opt) = self.focus_node.first_child_from_key(self.node_key());
-                let Some(prefix) = prefix_opt else { unreachable!() };
-
-                if prefix.len() == 0 {
-                    // Move to child node without consuming bytes.
-                    if let Some(child_node) = child_node_opt {
-                        moved = true;
-                        self.ancestors.push((*self.focus_node.clone(), self.focus_iter_token, self.prefix_buf.len()));
-                        *self.focus_node = child_node;
-                        self.focus_iter_token = NODE_ITER_INVALID;
-                        continue;
-                    } else {
-                        break;
-                    }
-                }
-
-                let take = remaining.min(prefix.len());
-                moved = true;
-                self.prefix_buf.extend(&prefix[..take]);
-                obs.descend_to(&prefix[..take]);
-                remaining -= take;
-                self.focus_iter_token = NODE_ITER_INVALID;
-
-                if take < prefix.len() {
-                    break;
-                }
-
-                if let Some(child_node) = child_node_opt {
-                    self.ancestors.push((*self.focus_node.clone(), self.focus_iter_token, self.prefix_buf.len()));
-                    *self.focus_node = child_node;
-                    self.focus_iter_token = NODE_ITER_INVALID;
-                }
-
-                if self.is_val_internal() {
-                    break;
-                }
-            }
-            moved
+            self.descend_single_child_run::<true, _>(max_bytes, obs)
         }
 
         fn descend_to_existing<K: AsRef<[u8]>>(&mut self, k: K) -> usize {
@@ -2564,42 +2565,28 @@ pub(crate) mod read_zipper_core {
             let original_path_len = self.prefix_buf.len();
             let mut key_start = self.node_key_start();
 
-            //Early out if we're on a non-existent path
-            if key_start < self.prefix_buf.len() && !self.focus_node.node_contains_partial_key(&self.prefix_buf[key_start..]) {
-                return 0
-            }
+            debug_assert!(self.focus_exists());
 
-            //Descend through all the existing nodes
-            //
-            //NOTE: One of the advantages of `descend_to_existing` vs ordinary `descend_to` is that it
-            // avoids copying the whole path argument into the path buffer unless that's actually needed.
-            // So this loop copies the path arg in chunks.  If we didn't care about this, we could just
-            // grow the path buffer in one call with `self.descend_to_internal(k)`, like `descend_to` does
+            // Limit speculative copying on misses. A full chunk can only match
+            // if it crosses a node boundary.
             const CHUNK_SIZE: usize = 64;
             debug_assert!(CHUNK_SIZE >= MAX_NODE_KEY_BYTES);
-            while k.len() > 0 {
-                let (chunk, remaining) = if k.len() > CHUNK_SIZE {
-                    (&k[..CHUNK_SIZE], &k[CHUNK_SIZE..])
-                } else {
-                    (k, &[][..])
-                };
-                let _ = self.descend_to_internal(chunk);
-                let new_key_start = self.node_key_start();
-                if new_key_start == key_start {
+            loop {
+                let (chunk, remaining) = k.split_at(k.len().min(CHUNK_SIZE));
+                let (node, new_key_start) = self.stage_descent(chunk, key_start);
+                *self.focus_node = node;
+                if remaining.is_empty() || new_key_start == key_start {
+                    let key = &self.prefix_buf[new_key_start..];
+                    if !key.is_empty() {
+                        let overlap = node.node_key_overlap(key);
+                        self.prefix_buf.truncate(new_key_start + overlap);
+                    }
                     break;
                 }
                 key_start = new_key_start;
                 k = remaining;
             }
-
-            //Now trim the buffer to the length of the last existing path within the node
-            let node_key = &self.prefix_buf[key_start..];
-            let overlap = if node_key.len() > 0 {
-                self.focus_node.node_key_overlap(node_key)
-            } else {
-                0
-            };
-            self.prefix_buf.truncate(key_start+overlap);
+            self.focus_iter_token = NODE_ITER_INVALID;
 
             debug_assert!(self.is_regularized());
             self.prefix_buf.len() - original_path_len
@@ -2784,6 +2771,7 @@ pub(crate) mod read_zipper_core {
         }
     }
 
+
     impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> ZipperPath for ReadZipperCore<'trie, '_, V, A> {
         #[inline]
         fn path(&self) -> &[u8] {
@@ -2898,7 +2886,7 @@ pub(crate) mod read_zipper_core {
     #[inline]
     pub(crate) fn read_zipper_shared_node_id<'a, V: Clone + Send + Sync + 'a, A: Allocator + 'a, Z: Zipper + ZipperReadOnlyPriv<'a, V, A> + ZipperConcrete>(zipper: &Z) -> Option<u64> {
         let (node, key, value) = zipper.borrow_raw_parts();
-        if !zipper.is_shared() || !key.is_empty() || value.is_some() {
+        if !key.is_empty() || value.is_some() || !zipper.is_shared() {
             // TODO(igorm): Currently values associated with a nodes that can be shared
             // are stored outside of the node. This means one focus address can
             // correspond to two different points which have different values.
@@ -2987,15 +2975,18 @@ pub(crate) mod read_zipper_core {
         ///                       |   root_prefix_len
         ///                 root_key_start
         /// ```
-        pub(crate) fn new_with_node_and_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &'path [u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Self {
+        pub(crate) fn new_with_node_and_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &'path [u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Option<Self> {
             let (node, key, val) = node_along_path(root_node, &path[root_key_start..], root_val, false);
+            if !key.is_empty() && !node.as_tagged().node_contains_partial_key(key) {
+                return None;
+            }
             let node = if owned_root {
                 OwnedOrBorrowed::Owned(node.clone())
             } else {
                 OwnedOrBorrowed::Borrowed(node)
             };
             let new_root_key_start = root_prefix_len - key.len();
-            Self::new_with_node_and_path_internal_in(node, path, new_root_key_start, val, alloc)
+            Some(Self::new_with_node_and_path_internal_in(node, path, new_root_key_start, val, alloc))
         }
         /// Creates a new zipper, with a path relative to a node, assuming the path is fully-contained within
         /// the node
@@ -3047,8 +3038,11 @@ pub(crate) mod read_zipper_core {
         }
         /// Same as [Self::new_with_node_and_path_in], but inits the zipper stack ahead of time, allowing a zipper
         /// that isn't bound by `'path`
-        pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Self {
+        pub(crate) fn new_with_node_and_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, owned_root: bool, path: &[u8], root_prefix_len: usize, root_key_start: usize, root_val: Option<&'a V>, alloc: A) -> Option<Self> {
             let (node, key, val) = node_along_path(root_node, &path[root_key_start..], root_val, false);
+            if !key.is_empty() && !node.as_tagged().node_contains_partial_key(key) {
+                return None;
+            }
             let node = if owned_root {
                 OwnedOrBorrowed::Owned(node.clone())
             } else {
@@ -3062,47 +3056,58 @@ pub(crate) mod read_zipper_core {
             new_zipper.origin_path = SliceOrLen::new_owned(path.len());
             new_zipper.ancestors = Vec::with_capacity(EXPECTED_DEPTH);
 
-            new_zipper.make_static_path()
+            Some(new_zipper.make_static_path())
+        }
+
+        fn focus_exists(&self) -> bool {
+            let key = self.node_key();
+            if key.len() > 0 {
+                self.focus_node.node_contains_partial_key(key)
+            } else {
+                true
+            }
         }
 
         /// Own only the subtree at the reader's origin, so no live writer can reach its root node.
-        pub(crate) fn new_isolated_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_val: Option<&'a V>, alloc: A) -> Self {
+        pub(crate) fn new_isolated_in(root_node: &'a TrieNodeODRc<V, A>, path: &'path [u8], root_val: Option<&'a V>, alloc: A) -> Option<Self> {
             //A reader at the head's own root excludes every writer, so it may hold the root node
             if path.is_empty() {
-                return Self::new_with_node_and_path_in(root_node, true, path, 0, 0, root_val, alloc)
+                return Some(Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Owned(root_node.clone()), path, 0, root_val, alloc));
             }
             let (node, key, val) = node_along_path(root_node, path, root_val, false);
             //A whole value-free node needs no private value or split.
             if key.is_empty() && val.is_none() {
-                return Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Owned(node.clone()), path, path.len(), None, alloc)
+                return Some(Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Owned(node.clone()), path, path.len(), None, alloc));
             }
-            let (subtree, val, exists) = if key.is_empty() {
-                (Some(node.clone()), val.cloned(), true)
+            let (subtree, val) = if key.is_empty() {
+                (Some(node.clone()), val.cloned())
             } else {
                 let tagged = node.as_tagged();
-                (tagged.get_node_at_key(key).into_option(), tagged.node_get_val(key).cloned(), tagged.node_contains_partial_key(key))
+                if !tagged.node_contains_partial_key(key) {
+                    return None;
+                }
+                (tagged.get_node_at_key(key).into_option(), tagged.node_get_val(key).cloned())
             };
-            //A missing path must retain a nonempty node key so `path_exists` remains false.
-            let root_key_start = if exists { path.len() } else { path.len() - 1 };
+            let root_key_start = path.len();
             let node = subtree.unwrap_or_else(TrieNodeODRc::new_empty);
             if let Some(val) = val {
                 // Wrap before borrowing: moving a bare Box would invalidate the
                 // root-value reference even though its allocation stays in place.
                 let private = MaybeDangling::new(Box::new((node, val)));
                 let root_val = Some(unsafe { &*(&private.1 as *const V) });
-                Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Private(private), path, root_key_start, root_val, alloc)
+                Some(Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Private(private), path, root_key_start, root_val, alloc))
             } else {
-                Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Owned(node), path, root_key_start, None, alloc)
+                Some(Self::new_with_node_and_path_internal_in(OwnedOrBorrowed::Owned(node), path, root_key_start, None, alloc))
             }
         }
         /// Same as [Self::new_isolated_in], but with a `'static` path
-        pub(crate) fn new_isolated_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_val: Option<&'a V>, alloc: A) -> ReadZipperCore<'a, 'static, V, A> {
-            let mut new_zipper = ReadZipperCore::<'a, '_, V, A>::new_isolated_in(root_node, path, root_val, alloc);
+        pub(crate) fn new_isolated_cloned_path_in(root_node: &'a TrieNodeODRc<V, A>, path: &[u8], root_val: Option<&'a V>, alloc: A) -> Option<ReadZipperCore<'a, 'static, V, A>> {
+            let mut new_zipper = ReadZipperCore::<'a, '_, V, A>::new_isolated_in(root_node, path, root_val, alloc)?;
             new_zipper.prefix_buf = Vec::with_capacity(EXPECTED_PATH_LEN);
             new_zipper.prefix_buf.extend(path);
             new_zipper.origin_path = SliceOrLen::new_owned(path.len());
             new_zipper.ancestors = Vec::with_capacity(EXPECTED_DEPTH);
-            new_zipper.make_static_path()
+            Some(new_zipper.make_static_path())
         }
 
         /// Makes a version of `self` that has an allocated path buffer and a `'static`` path lifetime
@@ -3267,6 +3272,21 @@ pub(crate) mod read_zipper_core {
             timed_span!(ToNextGetValue, COUNTERS);
             debug_assert_iter_token_layout();
             self.prepare_buffers();
+            let origin_path_len = self.origin_path.len();
+            // Ancestor key offsets are at or below the root. Only a root in
+            // the middle of a node can share that node with an out-of-scope key.
+            if self.root_key_start == origin_path_len {
+                unsafe { self.to_next_get_val_internal::<false, _>(obs, origin_path_len) }
+            } else {
+                unsafe { self.to_next_get_val_internal::<true, _>(obs, origin_path_len) }
+            }
+        }
+
+        unsafe fn to_next_get_val_internal<const ROOT_WITHIN_NODE: bool, Obs: PathObserver>(
+            &mut self,
+            obs: &mut Obs,
+            origin_path_len: usize,
+        ) -> Option<&'a V> {
             loop {
                 if self.focus_iter_token == NODE_ITER_INVALID {
                     let cur_tok = self.focus_node.iter_token_for_path(self.node_key());
@@ -3285,8 +3305,7 @@ pub(crate) mod read_zipper_core {
                     let key_start = self.node_key_start();
 
                     //Make sure we don't move to a branch that forks above our zipper root
-                    let origin_path_len = self.origin_path.len();
-                    if key_start < origin_path_len {
+                    if ROOT_WITHIN_NODE && key_start < origin_path_len {
                         debug_assert_eq!(self.ancestors.len(), 0);
 
                         let unmodifiable_len = origin_path_len - key_start;
@@ -3305,10 +3324,14 @@ pub(crate) mod read_zipper_core {
                     //reported from the point where the rewind lands relative to it.
                     //`get` rather than indexing, so the slicing carries no panic path and can be
                     //optimized away entirely when `obs` discards what it is given
-                    let obs_skip = origin_path_len.saturating_sub(key_start);
+                    let obs_skip = if ROOT_WITHIN_NODE {
+                        origin_path_len.saturating_sub(key_start)
+                    } else {
+                        0
+                    };
                     obs.ascend(self.prefix_buf.len() - key_start - obs_skip);
                     self.prefix_buf.truncate(key_start);
-                    self.prefix_buf.extend(key_bytes);
+                    self.prefix_buf.extend_from_slice(key_bytes);
                     if let Some(reported) = key_bytes.get(obs_skip..) {
                         obs.descend_to(reported);
                     }
@@ -3334,10 +3357,9 @@ pub(crate) mod read_zipper_core {
                         obs.ascend(self.prefix_buf.len() - prefix_offset);
                         self.prefix_buf.truncate(prefix_offset);
                     } else {
-                        let new_len = self.origin_path.len();
                         self.focus_iter_token = NODE_ITER_INVALID;
-                        obs.ascend(self.prefix_buf.len() - new_len);
-                        self.prefix_buf.truncate(new_len);
+                        obs.ascend(self.prefix_buf.len() - origin_path_len);
+                        self.prefix_buf.truncate(origin_path_len);
                         return None
                     }
                 }
@@ -3373,54 +3395,37 @@ pub(crate) mod read_zipper_core {
             node
         }
 
-        /// Internal method to implement `descend_to` and similar methods, handling the movement
-        /// of the focus node, but not necessarily the whole method contract
-        ///
-        /// Returns the remaining `node_key`, after the node descent has gone as far as possible,
-        /// along with a re-borrow of `self` to work around the borrow checker
+        /// Stage the appended path and ancestor frames, leaving the focus and
+        /// its iterator token untouched until the caller commits or rolls back.
+        /// The returned offset marks the start of the key in the resulting node.
         #[inline]
-        fn descend_to_internal(&mut self, k: &[u8]) -> (&Self, &[u8]) {
-            self.focus_iter_token = NODE_ITER_INVALID;
-            self.prefix_buf.extend(k);
-            let mut key_start = self.node_key_start();
+        fn stage_descent(&mut self, path: &[u8], mut key_start: usize) -> (TaggedNodeRef<'a, V, A>, usize) {
+            self.prefix_buf.extend(path);
             let mut key = &self.prefix_buf[key_start..];
-
-            //GOAT... WIP.  planning to add a "CheckF: Fn(&dyn TrieNode<V>, &[u8])->Option<usize>"
-            // argument that can cause an early return, and be used to look for values as we descend
-            //
-            // //Run the check_f on the current focus node, before advancing to the next node
-            // match check_f(self.focus_node.borrow(), &self.prefix_buf[key_start..]) {
-            //     Some(byte_cnt) => {
-            //         return (self, &self.prefix_buf[key_start..byte_cnt])
-            //     },
-            //     None => {}
-            // }
-
-            //Step until we get to the end of the key or find a leaf node
-            while let Some((consumed_byte_cnt, next_node)) = self.focus_node.node_get_child(key) {
-                let next_node = next_node.as_tagged();
-                key_start += consumed_byte_cnt;
-                self.ancestors.push((*self.focus_node.clone(), NODE_ITER_INVALID, key_start));
-                *self.focus_node = next_node;
-                if consumed_byte_cnt < key.len() {
-                    key = &key[consumed_byte_cnt..]
-                } else {
-                    return (self, &[]);
-                };
+            let mut node = *self.focus_node;
+            while let Some((consumed, child)) = node.node_get_child(key) {
+                key_start += consumed;
+                self.ancestors.push((node, NODE_ITER_INVALID, key_start));
+                node = child.as_tagged();
+                if consumed == key.len() {
+                    break;
+                }
+                key = &key[consumed..];
             }
-            (self, key)
+            (node, key_start)
         }
 
         /// Internal implementation of `to_next_sibling_byte` / `to_prev_sibling_byte`.
         #[inline]
         fn to_sibling(&mut self, next: bool) -> Option<u8> {
-            if self.at_root() {
+            if self.prefix_buf.len() <= self.origin_path.len() {
                 return None;
             }
-            self.prepare_buffers();
             debug_assert!(self.is_regularized());
-            if self.node_key().len() != 0 {
-                match self.focus_node.get_sibling_of_child(self.node_key(), next) {
+            // A non-root focus has already initialized the path buffer.
+            let key = &self.prefix_buf[self.node_key_start()..];
+            if !key.is_empty() {
+                match self.focus_node.get_sibling_of_child(key, next) {
                     (Some(prefix), Some(child_node)) => {
                         *self.prefix_buf.last_mut().unwrap() = prefix;
                         self.focus_iter_token = NODE_ITER_INVALID;
@@ -3482,16 +3487,16 @@ pub(crate) mod read_zipper_core {
             // however all experiements so far have been worse
             let obs_floor = self.origin_path.len();
             let target_idx = base_idx + k;
+            let mut key_start = self.node_key_start();
             loop {
                 if self.focus_iter_token == NODE_ITER_INVALID {
-                    self.focus_iter_token = self.focus_node.iter_token_for_path(self.node_key());
+                    self.focus_iter_token = self.focus_node.iter_token_for_path(&self.prefix_buf[key_start..]);
                     continue_from_focus = true;
                 }
                 debug_assert_ne!(self.focus_iter_token, NODE_ITER_INVALID);
                 debug_assert_ne!(self.focus_iter_token, NODE_ITER_FINISHED);
                 debug_assert!(self.prefix_buf.len() <= target_idx);
                 debug_assert!(self.prefix_buf.len() >= base_idx);
-                let key_start = self.node_key_start();
                 let (new_tok, key_bytes, child_node, _value) = self.focus_node.next_items(self.focus_iter_token, continue_from_focus);
                 continue_from_focus = false;
                 if new_tok != NODE_ITER_FINISHED {
@@ -3510,29 +3515,35 @@ pub(crate) mod read_zipper_core {
                     self.focus_iter_token = new_tok;
                     let obs_skip = obs_floor.saturating_sub(key_start);
                     obs.ascend(self.prefix_buf.len().saturating_sub(key_start.max(obs_floor)));
-                    self.prefix_buf.truncate(key_start);
-                    let remaining = target_idx - key_start;
-                    if key_bytes.len() > remaining {
-                        let excess = key_bytes.len() - remaining;
-                        if excess >= MIN_EXCESS_TO_AVOID_COPY {
-                            let key_prefix = &key_bytes[..remaining];
-                            self.prefix_buf.extend(key_prefix);
-                            if let Some(reported) = key_prefix.get(obs_skip..) { obs.descend_to(reported); }
-                        } else {
-                            self.prefix_buf.extend(key_bytes);
-                            if let Some(reported) = key_bytes.get(obs_skip..) { obs.descend_to(reported); }
-                            obs.ascend(excess);
-                            self.prefix_buf.truncate(target_idx);
+                    if key_bytes.len() == self.prefix_buf.len() - key_start {
+                        // A same-length sibling can replace the suffix in place.
+                        self.prefix_buf[key_start..].copy_from_slice(key_bytes);
+                    } else {
+                        self.prefix_buf.truncate(key_start);
+                        let remaining = target_idx - key_start;
+                        if key_bytes.len() > remaining {
+                            let excess = key_bytes.len() - remaining;
+                            if excess >= MIN_EXCESS_TO_AVOID_COPY {
+                                let key_prefix = &key_bytes[..remaining];
+                                self.prefix_buf.extend(key_prefix);
+                                if let Some(reported) = key_prefix.get(obs_skip..) { obs.descend_to(reported); }
+                            } else {
+                                self.prefix_buf.extend(key_bytes);
+                                if let Some(reported) = key_bytes.get(obs_skip..) { obs.descend_to(reported); }
+                                obs.ascend(excess);
+                                self.prefix_buf.truncate(target_idx);
+                            }
+                            self.focus_iter_token = self.focus_node.ascend_iter_token(new_tok, excess);
+                            return true;
                         }
-                        self.focus_iter_token = self.focus_node.ascend_iter_token(new_tok, excess);
-                        return true
+                        self.prefix_buf.extend(key_bytes);
                     }
-                    self.prefix_buf.extend(key_bytes);
                     if let Some(reported) = key_bytes.get(obs_skip..) { obs.descend_to(reported); }
                     match child_node {
                         None => {},
                         Some(rec) => {
-                            self.ancestors.push((*self.focus_node.clone(), new_tok, self.prefix_buf.len()));
+                            key_start = self.prefix_buf.len();
+                            self.ancestors.push((*self.focus_node, new_tok, key_start));
                             *self.focus_node = rec.as_tagged();
                             self.focus_iter_token = self.focus_node.new_iter_token();
                         },
@@ -3553,6 +3564,7 @@ pub(crate) mod read_zipper_core {
                         self.focus_iter_token = iter_tok;
                         obs.ascend(self.prefix_buf.len().saturating_sub(prefix_offset.max(obs_floor)));
                         self.prefix_buf.truncate(prefix_offset);
+                        key_start = self.node_key_start();
                     } else {
                         let new_len = self.origin_path.len();
                         self.focus_iter_token = NODE_ITER_INVALID;
@@ -3579,37 +3591,38 @@ pub(crate) mod read_zipper_core {
             }
         }
 
-        /// Internal method implementing part of [Self::descend_until_observed], but doesn't pay attention to to [Self::child_count]
         #[inline]
-        fn descend_first<Obs: PathObserver>(&mut self, obs: &mut Obs) {
-            self.prepare_buffers();
-            match self.focus_node.first_child_from_key(self.node_key()) {
-                (Some(prefix), Some(child_node)) => {
-                    //Step to a new node
-                    self.prefix_buf.extend(prefix);
-                    obs.descend_to(prefix);
-                    if !prefix.is_empty() {
-                        self.focus_iter_token = NODE_ITER_INVALID;
-                    }
-                    self.ancestors.push((*self.focus_node.clone(), self.focus_iter_token, self.prefix_buf.len()));
-                    *self.focus_node = child_node;
-                    self.focus_iter_token = NODE_ITER_INVALID;
+        fn descend_single_child_run<const BOUNDED: bool, Obs: PathObserver>(&mut self, mut remaining: usize, obs: &mut Obs) -> bool {
+            debug_assert!(self.is_regularized());
+            let mut moved = false;
+            while !BOUNDED || remaining > 0 {
+                let (prefix, child) = self.focus_node.only_child_from_key(self.node_key());
+                let Some(prefix) = prefix else { break };
+                self.prepare_buffers();
 
-                    //If we're at the root of the new node, descend to the first child
-                    if prefix.len() == 0 {
-                        self.descend_first(obs)
+                let take = if BOUNDED { remaining.min(prefix.len()) } else { prefix.len() };
+                if take > 0 {
+                    self.prefix_buf.extend(&prefix[..take]);
+                    self.focus_iter_token = NODE_ITER_INVALID;
+                    obs.descend_to(&prefix[..take]);
+                    if BOUNDED {
+                        remaining -= take;
                     }
-                },
-                (Some(prefix), None) => {
-                    //Stay within the same node
-                    self.prefix_buf.extend(prefix);
-                    obs.descend_to(prefix);
-                    if !prefix.is_empty() {
-                        self.focus_iter_token = NODE_ITER_INVALID;
-                    }
-                },
-                (None, _) => unreachable!()
+                    moved = true;
+                }
+                if take < prefix.len() {
+                    break;
+                }
+                if let Some(child) = child {
+                    self.push_node(child);
+                } else if take == 0 {
+                    break;
+                }
+                if take > 0 && self.is_val_internal() {
+                    break;
+                }
             }
+            moved
         }
 
         /// Internal method returning the index to the key char beyond the path to the `self.focus_node`
@@ -3632,14 +3645,13 @@ pub(crate) mod read_zipper_core {
         #[inline]
         pub(crate) fn node_key(&self) -> &[u8] {
             let key_start = self.node_key_start();
-            if self.prefix_buf.len() > 0 {
+            if !self.prefix_buf.is_empty() {
                 &self.prefix_buf[key_start..]
+            } else if key_start < self.origin_path.len() {
+                // Before movement the borrowed origin supplies any compressed key.
+                unsafe { &self.origin_path.as_slice_unchecked()[key_start..] }
             } else {
-                if self.origin_path.len() > 0 {
-                    unsafe{ &self.origin_path.as_slice_unchecked()[key_start..] }
-                } else {
-                    &[]
-                }
+                &[]
             }
         }
         /// Internal method returning the key that leads to the zipper root within the zipper's root_node
@@ -3738,8 +3750,8 @@ pub(crate) mod read_zipper_core {
     fn read_zipper_owned_get_val_with_witness() {
         let mut map = PathMap::<u64>::new();
         for p in [&[1u8][..], &[1, 2], &[3, 4, 5]] { map.set_val_at(p, p.len() as u64); }
-        for root in [&[][..], &[1u8], &[3u8], &[3u8, 4], &[9u8]] {
-            let mut z = map.clone().into_read_zipper(root);
+        for root in [&[][..], &[1u8], &[3u8], &[3u8, 4]] {
+            let mut z = map.clone().into_read_zipper(root).unwrap();
             loop {
                 let w = z.witness();
                 assert_eq!(z.get_val_with_witness(&w), z.val(), "{root:?} {:?}", z.path());
@@ -3751,7 +3763,7 @@ pub(crate) mod read_zipper_core {
     /// Validate we don't accidentially reallocate the path buffer when we don't need to
     #[test]
     fn read_zipper_reserve_buffer_test() {
-        let map = PathMap::<()>::new();
+        let map = PathMap::from_iter([(b"hello".as_slice(), ()), (b"hi-howdy", ())]);
 
         //Try with no prefix path
         let mut rz = map.read_zipper();
@@ -3759,14 +3771,14 @@ pub(crate) mod read_zipper_core {
         rz.reserve_buffers(4096, 512);
         assert_eq!(rz.z.prefix_buf.capacity(), 4096);
         let old_ptr = rz.z.prefix_buf.as_ptr();
-        rz.descend_to(b"hello");
+        rz.try_descend_to(b"hello");
         assert_eq!(rz.z.prefix_buf.capacity(), 4096);
         assert_eq!(rz.z.prefix_buf.as_ptr(), old_ptr);
         assert_eq!(&rz.z.prefix_buf, b"hello");
         assert_eq!(&rz.path(), b"hello");
 
         //Try with a prefix path
-        let mut rz = map.read_zipper_at_borrowed_path(b"hi");
+        let mut rz = map.read_zipper_at_borrowed_path(b"hi").unwrap();
         assert_eq!(rz.z.prefix_buf.capacity(), 0);
         assert_eq!(rz.path(), b"");
         assert_eq!(rz.origin_path(), b"hi");
@@ -3776,7 +3788,7 @@ pub(crate) mod read_zipper_core {
         assert_eq!(rz.path(), b"");
         assert_eq!(rz.origin_path(), b"hi");
         assert_eq!(&rz.z.prefix_buf, b"hi");
-        rz.descend_to(b"-howdy");
+        rz.try_descend_to(b"-howdy");
         assert_eq!(rz.z.prefix_buf.capacity(), 4096);
         assert_eq!(rz.z.prefix_buf.as_ptr(), old_ptr);
         assert_eq!(&rz.z.prefix_buf, b"hi-howdy");
@@ -3792,7 +3804,7 @@ pub(crate) mod read_zipper_core {
 
         let mut zipper = map.read_zipper();
         zipper.reserve_buffers(4096, 512);
-        zipper.descend_to(b"alphabet");
+        zipper.try_descend_to(b"alphabet");
         let prefix_ptr = zipper.z.prefix_buf.as_ptr();
         let ancestors_ptr = zipper.z.ancestors.as_ptr();
         let prefix_capacity = zipper.z.prefix_buf.capacity();
@@ -3811,7 +3823,7 @@ pub(crate) mod read_zipper_core {
         assert_eq!(zipper.z.ancestors.as_ptr(), ancestors_ptr);
         assert_eq!(zipper.z.ancestors.capacity(), ancestors_capacity);
 
-        assert!(zipper.descend_to_check(b"alphabet"));
+        assert!(zipper.try_descend_to(b"alphabet"));
         assert_eq!(zipper.val(), Some(&3));
         assert_eq!(zipper.z.prefix_buf.as_ptr(), prefix_ptr);
         assert_eq!(zipper.z.ancestors.as_ptr(), ancestors_ptr);
@@ -3824,7 +3836,7 @@ pub(crate) mod read_zipper_core {
 
         let buffer = map.read_zipper().into_zipper_buffer();
         let mut zipper = map.read_zipper_with_buffer(buffer);
-        assert!(zipper.descend_to_check(b"alphabet"));
+        assert!(zipper.try_descend_to(b"alphabet"));
         assert_eq!(zipper.val(), Some(&1));
     }
 
@@ -3836,7 +3848,7 @@ pub(crate) mod read_zipper_core {
 
         let mut zipper = map.read_zipper();
         zipper.reserve_buffers(256, 32);
-        zipper.descend_to(b"alphabet");
+        zipper.try_descend_to(b"alphabet");
         let buffer = zipper.into_zipper_buffer();
         assert_send_sync(&buffer);
         drop(buffer);
@@ -3854,17 +3866,17 @@ pub(crate) mod read_zipper_core {
         let ancestors_ptr = donor.z.ancestors.as_ptr();
 
         // Clone a zipper that has moved below a non-root origin
-        let mut zipper = map.read_zipper_at_borrowed_path(b"al");
-        zipper.descend_to(b"pha");
+        let mut zipper = map.read_zipper_at_borrowed_path(b"al").unwrap();
+        zipper.try_descend_to(b"pha");
         let mut cloned = zipper.clone_with_buffer(donor.into_zipper_buffer());
         assert_eq!(cloned.z.prefix_buf.as_ptr(), prefix_ptr);
         assert_eq!(cloned.z.ancestors.as_ptr(), ancestors_ptr);
         assert_eq!(cloned.path(), b"pha");
         assert_eq!(cloned.origin_path(), b"alpha");
-        assert!(cloned.descend_to_check(b"bet"));
+        assert!(cloned.try_descend_to(b"bet"));
         assert_eq!(cloned.val(), Some(&1));
         assert_eq!(cloned.ascend(6), 6);
-        assert!(cloned.descend_to_check(b"pine"));
+        assert!(cloned.try_descend_to(b"pine"));
         assert_eq!(cloned.val(), Some(&2));
         assert_eq!(cloned.z.prefix_buf.as_ptr(), prefix_ptr);
 
@@ -3872,11 +3884,11 @@ pub(crate) mod read_zipper_core {
         let mut donor = map.read_zipper();
         donor.reserve_buffers(4096, 512);
         let prefix_ptr = donor.z.prefix_buf.as_ptr();
-        let fresh = map.read_zipper_at_borrowed_path(b"alp");
+        let fresh = map.read_zipper_at_borrowed_path(b"alp").unwrap();
         let mut cloned = fresh.clone_with_buffer(donor.into_zipper_buffer());
         assert_eq!(cloned.z.prefix_buf.as_ptr(), prefix_ptr);
         assert_eq!(cloned.origin_path(), b"alp");
-        assert!(cloned.descend_to_check(b"habet"));
+        assert!(cloned.try_descend_to(b"habet"));
         assert_eq!(cloned.val(), Some(&1));
         assert_eq!(cloned.origin_path(), b"alphabet");
         assert_eq!(cloned.z.prefix_buf.as_ptr(), prefix_ptr);
@@ -3892,7 +3904,7 @@ pub(crate) mod read_zipper_core {
         let zh = map.zipper_head();
 
         let (mut cloned, mut buffered) = {
-            let rz = zh.read_zipper_at_path(b"ab").unwrap();
+            let rz = zh.read_zipper_at_path(b"ab").unwrap().unwrap();
             let buffer = PathMap::<usize>::new().read_zipper().into_zipper_buffer();
             (rz.clone(), rz.clone_with_buffer(buffer))
         };
@@ -3900,11 +3912,11 @@ pub(crate) mod read_zipper_core {
         let junk = Box::new([0xdead_usize; 2]);
         assert_eq!(cloned.val(), Some(&1));
         assert_eq!(buffered.val(), Some(&1));
-        assert!(buffered.descend_to_check(b"cd"));
+        assert!(buffered.try_descend_to(b"cd"));
         assert_eq!(buffered.val(), Some(&2));
         assert_eq!(buffered.ascend(2), 2);
         assert_eq!(buffered.val(), Some(&1));
-        assert!(cloned.descend_to_check(b"cd"));
+        assert!(cloned.try_descend_to(b"cd"));
         assert_eq!(cloned.val(), Some(&2));
         drop(junk);
     }
@@ -4098,6 +4110,7 @@ impl<'a> SliceOrLen<'a> {
 pub(crate) mod zipper_moving_tests {
     use crate::trie_map::*;
     use crate::trie_node::MAX_NODE_KEY_BYTES;
+    use crate::utils::BitMask;
     use super::*;
 
     /// `$ident` is a unique identifier for the zipper, so the generated tests don't collide
@@ -4113,39 +4126,22 @@ pub(crate) mod zipper_moving_tests {
                 }
 
                 #[test]
+                fn [<$z_name _checked_and_unchecked_descent_agree>]() {
+                    use crate::zipper::zipper_moving_tests::*;
+                    let mut store = $read_keys(ZIPPER_MOVING_BASIC_TEST_KEYS);
+                    run_test(&mut store, $make_z, &[], checked_and_unchecked_descent_agree);
+                }
+
+                #[test]
                 fn [<$z_name _zipper_with_root_path>]() {
                     let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_WITH_ROOT_PATH_KEYS);
                     crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, crate::zipper::zipper_moving_tests::ZIPPER_WITH_ROOT_PATH_PATH, crate::zipper::zipper_moving_tests::zipper_with_root_path)
                 }
 
                 #[test]
-                fn [<$z_name _zipper_dangling_descend_test>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_DANGLING_DESCEND_TEST_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_dangling_descend_test)
-                }
-
-                #[test]
                 fn [<$z_name _prev_sibling_sparse_paths>]() {
                     let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_PREV_SIBLING_SPARSE_PATHS_KEYS);
                     crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::prev_sibling_sparse_paths)
-                }
-
-                #[test]
-                fn [<$z_name _prev_sibling_value_and_child_location>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_PREV_SIBLING_VALUE_AND_CHILD_LOCATION_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::prev_sibling_value_and_child_location)
-                }
-
-                #[test]
-                fn [<$z_name _sibling_step_from_a_focus_that_does_not_exist_empty>]() {
-                    let mut temp_store = $read_keys(&[]);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::sibling_step_from_a_focus_that_does_not_exist_empty)
-                }
-
-                #[test]
-                fn [<$z_name _sibling_step_from_a_focus_that_does_not_exist>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::SIBLING_STEP_FROM_A_FOCUS_THAT_DOES_NOT_EXIST_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::sibling_step_from_a_focus_that_does_not_exist)
                 }
 
                 #[test]
@@ -4173,57 +4169,9 @@ pub(crate) mod zipper_moving_tests {
                 }
 
                 #[test]
-                fn [<$z_name _zipper_ascend_until_test1>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST1_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test1)
-                }
-
-                #[test]
-                fn [<$z_name _zipper_ascend_until_test2>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST2_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test2)
-                }
-
-                #[test]
-                fn [<$z_name _zipper_ascend_until_test3>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST3_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test3)
-                }
-
-                #[test]
                 fn [<$z_name _zipper_ascend_until_test4>]() {
                     let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST4_KEYS);
                     crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test4)
-                }
-
-                #[test]
-                fn [<$z_name _zipper_ascend_until_test5>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST5_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test5)
-                }
-
-                #[test]
-                fn [<$z_name _ascend_until_from_off_trie_root>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_root)
-                }
-
-                #[test]
-                fn [<$z_name _ascend_until_from_off_trie_line_root>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[1], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_line_root)
-                }
-
-                #[test]
-                fn [<$z_name _ascend_until_from_off_trie_mid_line_root>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[1, 2], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_mid_line_root)
-                }
-
-                #[test]
-                fn [<$z_name _ascend_until_from_off_trie_value_branch_root>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[7], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_value_branch_root)
                 }
 
                 #[test]
@@ -4263,12 +4211,6 @@ pub(crate) mod zipper_moving_tests {
                 }
 
                 #[test]
-                fn [<$z_name _descend_to_existing_test3>]() {
-                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_DESCEND_TO_EXISTING_TEST3_KEYS);
-                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::descend_to_existing_test3)
-                }
-
-                #[test]
                 fn [<$z_name _to_next_step_test1>]() {
                     let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_TO_NEXT_STEP_TEST1_KEYS);
                     crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::to_next_step_test1)
@@ -4278,14 +4220,6 @@ pub(crate) mod zipper_moving_tests {
                 fn [<$z_name _to_prev_step_test1>]() {
                     let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_TO_NEXT_STEP_TEST1_KEYS);
                     crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::to_prev_step_test1)
-                }
-
-                #[test]
-                fn [<$z_name _to_prev_step_from_missing_path>]() {
-                    for root in [b"".as_slice(), b"rom".as_slice()] {
-                        let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_TO_NEXT_STEP_TEST1_KEYS);
-                        crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, root, crate::zipper::zipper_moving_tests::to_prev_step_from_missing_path)
-                    }
                 }
 
                 #[test]
@@ -4321,6 +4255,99 @@ pub(crate) mod zipper_moving_tests {
         }
     }
     pub(crate) use zipper_moving_tests;
+
+    macro_rules! zipper_floating_moving_tests {
+        ($z_name:ident, $read_keys:expr, $make_z:expr)=>{
+            paste::paste! {
+                #[test]
+                fn [<$z_name _zipper_dangling_descend_test>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_DANGLING_DESCEND_TEST_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_dangling_descend_test)
+                }
+
+                #[test]
+                fn [<$z_name _prev_sibling_value_and_child_location>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_PREV_SIBLING_VALUE_AND_CHILD_LOCATION_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::prev_sibling_value_and_child_location)
+                }
+
+                #[test]
+                fn [<$z_name _sibling_step_from_a_focus_that_does_not_exist_empty>]() {
+                    let mut temp_store = $read_keys(&[]);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::sibling_step_from_a_focus_that_does_not_exist_empty)
+                }
+
+                #[test]
+                fn [<$z_name _sibling_step_from_a_focus_that_does_not_exist>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::SIBLING_STEP_FROM_A_FOCUS_THAT_DOES_NOT_EXIST_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::sibling_step_from_a_focus_that_does_not_exist)
+                }
+
+                #[test]
+                fn [<$z_name _zipper_ascend_until_test1>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST1_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test1)
+                }
+
+                #[test]
+                fn [<$z_name _zipper_ascend_until_test2>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST2_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test2)
+                }
+
+                #[test]
+                fn [<$z_name _zipper_ascend_until_test3>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST3_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test3)
+                }
+
+                #[test]
+                fn [<$z_name _zipper_ascend_until_test5>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_ASCEND_UNTIL_TEST5_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::zipper_ascend_until_test5)
+                }
+
+                #[test]
+                fn [<$z_name _ascend_until_from_off_trie_root>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_root)
+                }
+
+                #[test]
+                fn [<$z_name _ascend_until_from_off_trie_line_root>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[1], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_line_root)
+                }
+
+                #[test]
+                fn [<$z_name _ascend_until_from_off_trie_mid_line_root>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[1, 2], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_mid_line_root)
+                }
+
+                #[test]
+                fn [<$z_name _ascend_until_from_off_trie_value_branch_root>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::OFF_TRIE_ASCEND_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[7], crate::zipper::zipper_moving_tests::ascend_until_from_off_trie_value_branch_root)
+                }
+
+                #[test]
+                fn [<$z_name _descend_to_existing_test3>]() {
+                    let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_DESCEND_TO_EXISTING_TEST3_KEYS);
+                    crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, &[], crate::zipper::zipper_moving_tests::descend_to_existing_test3)
+                }
+
+                #[test]
+                fn [<$z_name _to_prev_step_from_missing_path>]() {
+                    for root in [b"".as_slice(), b"rom".as_slice()] {
+                        let mut temp_store = $read_keys(crate::zipper::zipper_moving_tests::ZIPPER_TO_NEXT_STEP_TEST1_KEYS);
+                        crate::zipper::zipper_moving_tests::run_test(&mut temp_store, $make_z, root, crate::zipper::zipper_moving_tests::to_prev_step_from_missing_path)
+                    }
+                }
+            }
+        }
+    }
+    pub(crate) use zipper_floating_moving_tests;
 
     /// `$ident` is a unique identifier for the zipper, so the generated tests don't collide
     /// `$read_keys` is a function that will create a store containing all paths, from which a zipper can be created
@@ -4358,6 +4385,32 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// from https://en.wikipedia.org/wiki/Radix_tree#/media/File:Patricia_trie.svg
+    pub fn checked_and_unchecked_descent_agree<Z: ZipperPath>(mut z: Z) {
+        for _ in 0..4 {
+            assert!(z.path_exists());
+            let path = z.path().to_vec();
+            let mask = z.child_mask();
+            for child in mask.iter() {
+                assert!(z.descend_to_existing_byte(child));
+                let expected = (z.path().to_vec(), z.child_mask(), z.is_val());
+                assert!(z.ascend_byte());
+
+                // SAFETY: We returned to the focus that supplied the child mask.
+                unsafe { z.descend_to_byte_unchecked(child) };
+                assert_eq!((z.path().to_vec(), z.child_mask(), z.is_val()), expected);
+                assert!(z.ascend_byte());
+            }
+            if let Some(missing) = (0..=u8::MAX).find(|byte| !mask.test_bit(*byte)) {
+                assert!(!z.try_descend_to([missing]));
+                assert_eq!(z.path(), path);
+                assert_eq!(z.child_mask(), mask);
+            }
+            if z.descend_first_byte().is_none() {
+                break;
+            }
+        }
+    }
+
     pub const ZIPPER_MOVING_BASIC_TEST_KEYS: &[&[u8]] = &[b"romane", b"romanus", b"romulus", b"rubens", b"ruber", b"rubicon", b"rubicundus", b"rom'i"];
 
     pub const ZIPPER_PREV_SIBLING_SPARSE_PATHS_KEYS: &[&[u8]] = &[b"AA", b"CCC"];
@@ -4367,19 +4420,19 @@ pub(crate) mod zipper_moving_tests {
     pub fn prev_sibling_sparse_paths<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
         // An absent root child can have a preceding sibling, while positions
         // inside a line have no preceding sibling at their respective depths.
-        zipper.descend_to(b"C");
+        assert!(zipper.try_descend_to(b"C"));
         assert_eq!(zipper.to_prev_sibling_byte(), Some(b'A'));
         assert_eq!(zipper.path(), b"A");
         zipper.reset();
-        zipper.descend_to(b"CC");
+        assert!(zipper.try_descend_to(b"CC"));
         assert_eq!(zipper.to_prev_sibling_byte(), None);
         zipper.reset();
-        zipper.descend_to(b"CCC");
+        assert!(zipper.try_descend_to(b"CCC"));
         assert_eq!(zipper.to_prev_sibling_byte(), None);
     }
 
     /// `to_prev_sibling_byte` onto a location holding both a value and a child subtree.
-    pub fn prev_sibling_value_and_child_location<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
+    pub fn prev_sibling_value_and_child_location<Z: ZipperFloating + ZipperPath>(mut zipper: Z) {
         for start in [&[3u8][..], &[9u8]] {
             zipper.reset();
             zipper.descend_to(start);
@@ -4404,8 +4457,8 @@ pub(crate) mod zipper_moving_tests {
             panic!("val not found in list: {}", std::str::from_utf8(val).unwrap_or(""))
         }
 
-        zipper.descend_to(&[b'r']); zipper.descend_to(&[b'o']); zipper.descend_to(&[b'm']); // focus = rom
-        zipper.descend_to(&[b'\'']);
+        assert!(zipper.try_descend_to(b"rom")); // focus = rom
+        assert!(zipper.try_descend_to(&[b'\'']));
         assert!(zipper.path_exists()); // focus = rom'  (' is the lowest byte)
         assert!(zipper.to_next_sibling_byte().is_some()); // focus = roma  (a is the second byte), but we can't actually guarantee whether we land on 'a' or 'u'
         assert_in_list(zipper.path(), &[b"roma", b"romu"]);
@@ -4447,19 +4500,19 @@ pub(crate) mod zipper_moving_tests {
         //Test `descend_to` and `ascend_until`
         assert_eq!(zipper.path(), b"");
         assert_eq!(zipper.child_count(), 1);
-        zipper.descend_to(b"m");
+        assert!(zipper.try_descend_to(b"m"));
         assert_eq!(zipper.path(), b"m");
         assert_eq!(zipper.child_count(), 3);
-        zipper.descend_to(b"an");
+        assert!(zipper.try_descend_to(b"an"));
         assert_eq!(zipper.path(), b"man");
         //`depth` is relative to the zipper's root, not the map root
         assert_eq!(zipper.depth(), zipper.path().len());
         assert_eq!(zipper.child_count(), 2);
-        zipper.descend_to(b"e");
+        assert!(zipper.try_descend_to(b"e"));
         assert_eq!(zipper.path(), b"mane");
         assert_eq!(zipper.child_count(), 0);
         assert_eq!(zipper.ascend_until(), 1);
-        zipper.descend_to(b"us");
+        assert!(zipper.try_descend_to(b"us"));
         assert_eq!(zipper.path(), b"manus");
         assert_eq!(zipper.child_count(), 0);
         assert_eq!(zipper.ascend_until(), 2);
@@ -4476,14 +4529,14 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(zipper.ascend_until(), 0);
 
         //Test `ascend`
-        zipper.descend_to(b"manus");
+        assert!(zipper.try_descend_to(b"manus"));
         assert_eq!(zipper.path(), b"manus");
         assert_eq!(zipper.ascend(1), 1);
         assert_eq!(zipper.path(), b"manu");
         assert_eq!(zipper.ascend(5), 4);
         assert_eq!(zipper.path(), b"");
         assert_eq!(zipper.at_root(), true);
-        zipper.descend_to(b"mane");
+        assert!(zipper.try_descend_to(b"mane"));
         assert_eq!(zipper.path(), b"mane");
         assert_eq!(zipper.ascend(3), 3);
         assert_eq!(zipper.path(), b"m");
@@ -4496,7 +4549,7 @@ pub(crate) mod zipper_moving_tests {
 
     /// `descend_first_byte` must agree with `descend_indexed_byte(0)`, including when the focus
     /// sits on a non-existent (dangling) path, where there are no children to descend into
-    pub fn zipper_dangling_descend_test<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
+    pub fn zipper_dangling_descend_test<Z: ZipperFloating + ZipperPath>(mut zip: Z) {
         //Descend to a path that doesn't exist in the trie.  `b"bq"` exists as a prefix of
         // `b"bqqq"`, but `b"bb"` does not.
         zip.descend_to(b"bb");
@@ -4513,7 +4566,7 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// Sibling steps from a focus that is not in the trie
-    pub fn sibling_step_from_a_focus_that_does_not_exist_empty<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
+    pub fn sibling_step_from_a_focus_that_does_not_exist_empty<Z: ZipperFloating + ZipperPath>(mut zipper: Z) {
         zipper.descend_to(&[0]);
         assert!(!zipper.path_exists());
         assert_eq!(zipper.to_prev_sibling_byte(), None);
@@ -4529,7 +4582,7 @@ pub(crate) mod zipper_moving_tests {
 
     /// Sibling steps from a missing focus use the parent\'s siblings when present, and otherwise
     /// preserve the missing focus.
-    pub fn sibling_step_from_a_focus_that_does_not_exist<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
+    pub fn sibling_step_from_a_focus_that_does_not_exist<Z: ZipperFloating + ZipperPath>(mut zipper: Z) {
         //Missing focus under an existing parent: siblings come from the parent
         for (byte, prev, next) in [(2, None, Some(3)), (4, Some(3), Some(5)), (6, Some(5), None)] {
             zipper.reset();
@@ -4568,7 +4621,7 @@ pub(crate) mod zipper_moving_tests {
     type OffTrieAscendCase = (&'static [u8], bool, usize, &'static [u8], bool, usize, Option<u8>, &'static [u8], bool);
 
     /// Checks an off-trie ascent and then verifies that the landed focus remains usable.
-    fn run_off_trie_ascend_cases<Z: ZipperMoving + ZipperPath>(mut zipper: Z, cases: &[OffTrieAscendCase]) {
+    fn run_off_trie_ascend_cases<Z: ZipperFloating + ZipperPath>(mut zipper: Z, cases: &[OffTrieAscendCase]) {
         for &(focus, need_value, steps, path, is_val, children, first, after_path, after_is_val) in cases {
             zipper.reset();
             zipper.descend_to(focus);
@@ -4586,7 +4639,7 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// Rooted at the map root: 9 off-trie focuses, each tested with both ascent modes.
-    pub fn ascend_until_from_off_trie_root<Z: ZipperMoving + ZipperPath>(zipper: Z) {
+    pub fn ascend_until_from_off_trie_root<Z: ZipperFloating + ZipperPath>(zipper: Z) {
         run_off_trie_ascend_cases(zipper, &[
             (&[1,2,9],false,3,&[],false,3,Some(1),&[1],false), (&[1,2,9],true,3,&[],false,3,Some(1),&[1],false),
             (&[1,2,3,9],false,4,&[],false,3,Some(1),&[1],false), (&[1,2,3,9],true,4,&[],false,3,Some(1),&[1],false),
@@ -4601,7 +4654,7 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// Rooted at byte 1, the start of the compressed line.
-    pub fn ascend_until_from_off_trie_line_root<Z: ZipperMoving + ZipperPath>(zipper: Z) {
+    pub fn ascend_until_from_off_trie_line_root<Z: ZipperFloating + ZipperPath>(zipper: Z) {
         run_off_trie_ascend_cases(zipper, &[
             (&[2,9],false,2,&[],false,1,Some(2),&[2],false), (&[2,9],true,2,&[],false,1,Some(2),&[2],false),
             (&[2,3,9],false,3,&[],false,1,Some(2),&[2],false), (&[2,3,9],true,3,&[],false,1,Some(2),&[2],false),
@@ -4611,7 +4664,7 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// Rooted partway through the compressed line.
-    pub fn ascend_until_from_off_trie_mid_line_root<Z: ZipperMoving + ZipperPath>(zipper: Z) {
+    pub fn ascend_until_from_off_trie_mid_line_root<Z: ZipperFloating + ZipperPath>(zipper: Z) {
         run_off_trie_ascend_cases(zipper, &[
             (&[9],false,1,&[],false,1,Some(3),&[3],false), (&[9],true,1,&[],false,1,Some(3),&[3],false),
             (&[3,9],false,2,&[],false,1,Some(3),&[3],false), (&[3,9],true,2,&[],false,1,Some(3),&[3],false),
@@ -4620,7 +4673,7 @@ pub(crate) mod zipper_moving_tests {
     }
 
     /// Rooted at byte 7, which is both a value and a branch.
-    pub fn ascend_until_from_off_trie_value_branch_root<Z: ZipperMoving + ZipperPath>(zipper: Z) {
+    pub fn ascend_until_from_off_trie_value_branch_root<Z: ZipperFloating + ZipperPath>(zipper: Z) {
         run_off_trie_ascend_cases(zipper, &[
             (&[9,9],false,2,&[],true,2,Some(8),&[8],true), (&[9,9],true,1,&[9],true,0,None,&[9],true),
             (&[8,9,9],false,3,&[],true,2,Some(8),&[8],true), (&[8,9,9],true,2,&[8],true,0,None,&[8],true),
@@ -4630,7 +4683,7 @@ pub(crate) mod zipper_moving_tests {
     pub const ZIPPER_INDEXED_BYTE_TEST1_KEYS: &[&[u8]] = &[b"0", b"1", b"2", b"3", b"4", b"5", b"6"];
 
     pub fn zipper_indexed_bytes_test1<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
-        zip.descend_to("2");
+        zip.try_descend_to("2");
         assert_eq!(zip.is_val(), true);
         assert_eq!(zip.child_count(), 0);
         assert_eq!(zip.descend_indexed_byte(1), None);
@@ -4655,7 +4708,7 @@ pub(crate) mod zipper_moving_tests {
         let map: PathMap<()> = keys.into_iter().map(|v| (v, ())).collect();
         let mut zip = map.read_zipper();
 
-        zip.descend_to("000");
+        zip.try_descend_to("000");
         assert_eq!(zip.val(), Some(&()));
         assert_eq!(zip.path(), b"000");
         assert_eq!(zip.child_count(), 0);
@@ -4687,7 +4740,7 @@ pub(crate) mod zipper_moving_tests {
     pub const ZIPPER_INDEXED_BYTE_TEST2_KEYS: &[&[u8]] = &[b"000", b"1Z", b"00AAA", b"00AA000", b"00AA00AAA"];
 
     pub fn zipper_indexed_bytes_test2<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
-        zip.descend_to("000");
+        zip.try_descend_to("000");
         assert_eq!(zip.is_val(), true);
         assert_eq!(zip.path(), b"000");
         assert_eq!(zip.child_count(), 0);
@@ -4729,25 +4782,25 @@ pub(crate) mod zipper_moving_tests {
     pub const ZIPPER_DESCEND_UNTIL_MAX_BYTES_TEST1_KEYS: &[&[u8]] = &[b"a0abcdef", b"a0abcxy", b"a1mnopqr"];
 
     pub fn zipper_descend_until_max_bytes_test1<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
-        zip.descend_to(b"a0");
+        zip.try_descend_to(b"a0");
         assert_eq!(zip.path(), b"a0");
         assert!(zip.descend_until_max_bytes(2));
         assert_eq!(zip.path(), b"a0ab");
 
         zip.reset();
-        zip.descend_to(b"a1");
+        zip.try_descend_to(b"a1");
         assert_eq!(zip.path(), b"a1");
         assert!(zip.descend_until_max_bytes(3));
         assert_eq!(zip.path(), b"a1mno");
 
         zip.reset();
-        zip.descend_to(b"a0");
+        zip.try_descend_to(b"a0");
         assert_eq!(zip.path(), b"a0");
         assert!(zip.descend_until_max_bytes(10));
         assert_eq!(zip.path(), b"a0abc");
 
         zip.reset();
-        zip.descend_to(b"a0");
+        zip.try_descend_to(b"a0");
         assert_eq!(zip.path(), b"a0");
         assert!(!zip.descend_until_max_bytes(0));
         assert_eq!(zip.path(), b"a0");
@@ -4756,7 +4809,7 @@ pub(crate) mod zipper_moving_tests {
     // Test a 3-way branch, so we definitely don't have a pair node
     pub const ZIPPER_ASCEND_UNTIL_TEST1_KEYS: &[&[u8]] = &[b"AAa", b"AAb", b"AAc"];
 
-    pub fn zipper_ascend_until_test1<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
+    pub fn zipper_ascend_until_test1<Z: ZipperFloating + ZipperPath>(mut zip: Z) {
         zip.descend_to(b"AAaDDd");
         assert!(!zip.path_exists());
         assert_eq!(zip.path(), b"AAaDDd");
@@ -4776,7 +4829,7 @@ pub(crate) mod zipper_moving_tests {
     // Test what's likely to be represented as a pair node
     pub const ZIPPER_ASCEND_UNTIL_TEST2_KEYS: &[&[u8]] = &[b"AAa", b"AAb"];
 
-    pub fn zipper_ascend_until_test2<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
+    pub fn zipper_ascend_until_test2<Z: ZipperFloating + ZipperPath>(mut zip: Z) {
         zip.descend_to(b"AAaDDd");
         assert!(!zip.path_exists());
         assert_eq!(zip.path(), b"AAaDDd");
@@ -4792,7 +4845,7 @@ pub(crate) mod zipper_moving_tests {
     /// Test a straight-line trie
     pub const ZIPPER_ASCEND_UNTIL_TEST3_KEYS: &[&[u8]] = &[b"1", b"12", b"123", b"1234", b"12345"];
 
-    pub fn zipper_ascend_until_test3<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
+    pub fn zipper_ascend_until_test3<Z: ZipperFloating + ZipperPath>(mut zip: Z) {
 
         //First test that ascend_until stops when transitioning from non-existent path
         zip.descend_to(b"123456");
@@ -4829,7 +4882,7 @@ pub(crate) mod zipper_moving_tests {
 
     pub fn zipper_ascend_until_test4<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
 
-        zip.descend_to(b"12345");
+        zip.try_descend_to(b"12345");
         assert!(zip.path_exists());
         assert_eq!(zip.path(), b"12345");
         assert_eq!(zip.ascend_until(), 1);
@@ -4851,7 +4904,7 @@ pub(crate) mod zipper_moving_tests {
         assert!(zip.at_root());
 
         //Test that ascend_until_branch skips over all the values
-        zip.descend_to(b"12345");
+        zip.try_descend_to(b"12345");
         assert!(zip.path_exists());
         assert_eq!(zip.ascend_until_branch(), 1);
         assert_eq!(zip.path(), b"1234");
@@ -4866,7 +4919,7 @@ pub(crate) mod zipper_moving_tests {
     /// Test ascending over a long key that spans multiple nodes
     pub const ZIPPER_ASCEND_UNTIL_TEST5_KEYS: &[&[u8]] = &[b"A", b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"];
 
-    pub fn zipper_ascend_until_test5<Z: ZipperMoving + ZipperPath>(mut zip: Z) {
+    pub fn zipper_ascend_until_test5<Z: ZipperFloating + ZipperPath>(mut zip: Z) {
 
         //Test that ascend_until stops when transitioning from non-existent path
         zip.descend_to(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB");
@@ -4929,20 +4982,20 @@ pub(crate) mod zipper_moving_tests {
 
     pub fn zipper_value_locations<Z: ZipperMoving>(mut zipper: Z) {
 
-        zipper.descend_to(b"ro");
+        assert!(zipper.try_descend_to(b"ro"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.is_val(), false);
-        zipper.descend_to(b"mulus");
+        assert!(zipper.try_descend_to(b"mulus"));
         assert_eq!(zipper.is_val(), true);
 
         zipper.reset();
-        zipper.descend_to(b"roman");
+        assert!(zipper.try_descend_to(b"roman"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.is_val(), true);
-        zipper.descend_to(b"e");
+        assert!(zipper.try_descend_to(b"e"));
         assert_eq!(zipper.is_val(), true);
         assert_eq!(zipper.ascend(1), 1);
-        zipper.descend_to(b"u");
+        assert!(zipper.try_descend_to(b"u"));
         assert_eq!(zipper.is_val(), false);
         zipper.descend_until();
         assert_eq!(zipper.is_val(), true);
@@ -4952,13 +5005,13 @@ pub(crate) mod zipper_moving_tests {
 
     pub fn zipper_child_mask_test1<Z: ZipperMoving>(mut zipper: Z) {
 
-        zipper.descend_to(&[8, 194, 1]);
+        assert!(zipper.try_descend_to(&[8, 194, 1]));
         assert_eq!(zipper.path_exists(), true);
         assert_eq!(zipper.child_count(), 1);
         assert_eq!(zipper.child_mask(), [0x200000000000, 0, 0, 0]);
 
         zipper.reset();
-        zipper.descend_to(&[8, 194, 1, 45]);
+        assert!(zipper.try_descend_to(&[8, 194, 1, 45]));
         assert_eq!(zipper.path_exists(), true);
         assert_eq!(zipper.child_count(), 1);
         assert_eq!(zipper.child_mask(), [0, 0, 0, 0x4]);
@@ -5025,7 +5078,7 @@ pub(crate) mod zipper_moving_tests {
     pub const ZIPPER_DESCEND_TO_EXISTING_TEST3_KEYS: &[&[u8]] = &[b"arrow"];
 
     /// Tests calling the method when the focus is already on a non-existent path
-    pub fn descend_to_existing_test3<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
+    pub fn descend_to_existing_test3<Z: ZipperFloating + ZipperPath>(mut zipper: Z) {
 
         zipper.descend_to("arrow00000");
         assert_eq!(false, zipper.path_exists());
@@ -5091,23 +5144,23 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(forward, backward);
 
         //Stepping back from the middle of a traversal
-        zipper.descend_to(b"romu");
+        assert!(zipper.try_descend_to(b"romu"));
         assert!(zipper.to_prev_step());
         assert_eq!(zipper.path(), b"romanus");
         assert!(zipper.to_prev_step());
         assert_eq!(zipper.path(), b"romanu");
         zipper.reset();
-        zipper.descend_to(b"rom");
+        assert!(zipper.try_descend_to(b"rom"));
         assert!(zipper.to_prev_step());
         assert_eq!(zipper.path(), b"ro");
         zipper.reset();
-        zipper.descend_to(b"a");
+        assert!(zipper.try_descend_to(b"a"));
         assert!(!zipper.to_prev_step());
         assert!(zipper.at_root());
     }
 
     /// Missing suffixes must be skipped without skipping an existing parent or predecessor subtree.
-    pub fn to_prev_step_from_missing_path<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
+    pub fn to_prev_step_from_missing_path<Z: ZipperFloating + ZipperPath>(mut zipper: Z) {
         let mut paths = vec![];
         while zipper.to_next_step() {
             paths.push(zipper.path().to_vec());
@@ -5134,7 +5187,7 @@ pub(crate) mod zipper_moving_tests {
 
     pub fn zipper_byte_iter_test1<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
 
-        zipper.descend_to_byte(b'A');
+        assert!(zipper.descend_to_existing_byte(b'A'));
         assert_eq!(zipper.path_exists(), true);
         assert_eq!(zipper.descend_first_byte(), Some(b'B'));
         assert_eq!(zipper.path(), b"AB");
@@ -5156,7 +5209,7 @@ pub(crate) mod zipper_moving_tests {
     pub const ZIPPER_BYTES_ITER_TEST3_PATH: &[u8] = &[3, 193, 4, 193, 5, 2, 193];
 
     pub fn zipper_byte_iter_test3<Z: ZipperMoving + ZipperPath>(mut zipper: Z) {
-        assert_eq!(zipper.path(), &[]);
+        assert!(zipper.path().is_empty());
         assert_eq!(zipper.descend_first_byte(), Some(6));
         assert_eq!(zipper.path(), &[6]);
         assert_eq!(zipper.descend_first_byte(), Some(193));
@@ -5175,7 +5228,7 @@ pub(crate) mod zipper_moving_tests {
 
         //Try taking a different branch
         zipper.reset();
-        zipper.descend_to(b"ABC");
+        assert!(zipper.try_descend_to(b"ABC"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.path(), b"ABC");
         assert_eq!(zipper.descend_indexed_byte(1), Some(b'd'));
@@ -5198,17 +5251,17 @@ pub(crate) mod zipper_moving_tests {
         let keys = ZIPPER_BYTES_ITER_TEST5_KEYS;
         for i in 0..keys[0].len() {
             zipper.reset();
-            zipper.descend_to(&keys[0][..i]);
+            assert!(zipper.try_descend_to(&keys[0][..i]));
             if i != 18 && i != 5 {
                 assert_eq!(zipper.to_next_sibling_byte(), None);
             }
         }
 
         zipper.reset();
-        zipper.descend_to([2, 197, 97, 120, 105, 111, 109, 3, 193, 61, 4, 193, 97, 192, 192, 3, 193, 75]);
+        assert!(zipper.try_descend_to([2, 197, 97, 120, 105, 111, 109, 3, 193, 61, 4, 193, 97, 192, 192, 3, 193, 75]));
         assert_eq!(zipper.to_next_sibling_byte(), Some(84));
         zipper.reset();
-        zipper.descend_to([2, 197, 97, 120, 105]);
+        assert!(zipper.try_descend_to([2, 197, 97, 120, 105]));
         assert_eq!(zipper.to_next_sibling_byte(), Some(255));
     }
 
@@ -5227,7 +5280,7 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(zipper.val_at(b"rub"), None);
         assert_eq!(zipper.val_at(b"zzz"), None);
 
-        zipper.descend_to(b"ro");
+        assert!(zipper.try_descend_to(b"ro"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.val_at(b""), None);
         assert_eq!(zipper.val_at(b"m"), None);
@@ -5239,7 +5292,7 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(zipper.val_at(b"mulu"), None);
         assert_eq!(zipper.val_at(b"zz"), None);
 
-        zipper.descend_to(b"man");
+        assert!(zipper.try_descend_to(b"man"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.val_at(b""), Some(&()));
         assert_eq!(zipper.val_at(b"e"), Some(&()));
@@ -5248,10 +5301,9 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(zipper.val_at(b"zz"), None);
 
         zipper.reset();
-        zipper.descend_to(b"romanx");
-        assert!(!zipper.path_exists());
+        assert!(!zipper.try_descend_to(b"romanx"));
         assert_eq!(zipper.val_at(b""), None);
-        assert_eq!(zipper.val_at(b"e"), None);
+        assert_eq!(zipper.val_at(b"zzz"), None);
     }
 
     pub fn zipper_val_at_long_path_test_key() -> Vec<u8> {
@@ -5268,7 +5320,7 @@ pub(crate) mod zipper_moving_tests {
         assert_eq!(relative_long_suffix.len() > MAX_NODE_KEY_BYTES, true);
         assert_eq!(zipper.val_at(&long_key), Some(&()));
 
-        zipper.descend_to(b"rom");
+        assert!(zipper.try_descend_to(b"rom"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.val_at(relative_long_suffix), Some(&()));
         assert_eq!(zipper.val_at(almost_full_suffix), None);
@@ -5460,7 +5512,7 @@ pub(crate) mod zipper_iteration_tests {
 
         //A value that has descendants ("roman") comes before them, so stepping back from one of them
         //lands on it, and stepping back from it lands on the previous sibling subtree's last value
-        zipper.descend_to(b"romane");
+        assert!(zipper.try_descend_to(b"romane"));
         assert!(zipper.to_prev_val());
         assert_eq!(zipper.path(), b"roman");
         assert!(zipper.to_prev_val());
@@ -5491,20 +5543,19 @@ pub(crate) mod zipper_iteration_tests {
         while zipper.to_next_step() {
             positions.push((zipper.path().to_vec(), zipper.is_val()));
         }
-        let starts = positions.iter().map(|(path, _)| path.clone())
-            .chain(positions.iter().map(|(path, _)| [path.as_slice(), &[255, 255]].concat()));
+        let starts = positions.iter().map(|(path, _)| path.clone());
         for start in starts {
             let expected = positions.iter().rev()
                 .find(|(path, valued)| *valued && path.starts_with(&start))
                 .map(|(path, _)| path.as_slice());
             zipper.reset();
-            zipper.descend_to(&start);
+            assert!(zipper.try_descend_to(&start));
             let mut observed = start.clone();
             assert_eq!(zipper.descend_last_val_observed(&mut observed), expected.is_some(), "from {start:?}");
             assert_eq!(zipper.path(), expected.unwrap_or(&start), "from {start:?}");
             assert_eq!(observed, zipper.path(), "observer from {start:?}");
             zipper.reset();
-            zipper.descend_to(&start);
+            assert!(zipper.try_descend_to(&start));
             assert_eq!(zipper.descend_last_val(), expected.is_some());
             assert_eq!(zipper.path(), observed);
         }
@@ -5549,7 +5600,11 @@ pub(crate) mod zipper_iteration_tests {
     pub fn k_path_walk_at_a_leaf<Z: ZipperIteration + ZipperPath>(mut zipper: Z, path: &[u8], has_child: bool) {
         for k in 0..3 {
             zipper.reset();
-            zipper.descend_to(path);
+            if !zipper.try_descend_to(path) {
+                assert!(!zipper.descend_first_k_path(k));
+                assert!(zipper.at_root());
+                continue;
+            }
             let found = zipper.descend_first_k_path(k);
             assert_eq!(found, has_child && k == 1, "{path:?} k={k}");
             if !found {
@@ -5641,7 +5696,7 @@ pub(crate) mod zipper_iteration_tests {
     pub fn k_path_test3<'a, Z: ZipperIteration + ZipperPath>(mut zipper: Z) {
 
         //Scan over the first symbols in the path (lower case letters)
-        zipper.descend_to(b"1");
+        assert!(zipper.try_descend_to(b"1"));
         assert_eq!(zipper.path_exists(), true);
         assert_eq!(zipper.descend_first_k_path(1), true);
         assert_eq!(zipper.path(), b"1a");
@@ -5654,7 +5709,7 @@ pub(crate) mod zipper_iteration_tests {
 
         //Scan over the nested second symbols in the path (upper case letters)
         zipper.reset();
-        zipper.descend_to(b"1a1");
+        assert!(zipper.try_descend_to(b"1a1"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.descend_first_k_path(1), true);
         assert_eq!(zipper.path(), b"1a1A");
@@ -5668,7 +5723,7 @@ pub(crate) mod zipper_iteration_tests {
         //Recursively scan nested symbols within a scan of the first outer symbols
         //A single observer tracks this whole nested sequence, since the only movements are k_path calls
         zipper.reset();
-        zipper.descend_to(b"1");
+        assert!(zipper.try_descend_to(b"1"));
         assert!(zipper.path_exists());
         let mut observed = zipper.path().to_vec();
         assert_eq!(zipper.descend_first_k_path_observed(1, &mut observed), true);
@@ -5698,7 +5753,7 @@ pub(crate) mod zipper_iteration_tests {
 
         //Similar to above, but inter-operating with `descend_indexed_byte`
         zipper.reset();
-        zipper.descend_to(b"1");
+        assert!(zipper.try_descend_to(b"1"));
         assert!(zipper.path_exists());
         assert_eq!(zipper.descend_first_k_path(1), true);
         assert_eq!(zipper.path(), b"1a");
@@ -5798,7 +5853,7 @@ pub(crate) mod zipper_iteration_tests {
     ];
 
     pub fn k_path_test5<'a, Z: ZipperIteration + ZipperPath>(mut zipper: Z) {
-        zipper.descend_to(&[3, 193, 4, 194, 1, 43, 3, 193, 8, 194, 1, 45, 194]);
+        assert!(zipper.try_descend_to(&[3, 193, 4, 194, 1, 43, 3, 193, 8, 194, 1, 45, 194]));
         assert!(zipper.path_exists());
         //This straddles a node boundary, so it exercises the multi-byte movement reporting
         let mut observed = zipper.path().to_vec();
@@ -5859,7 +5914,7 @@ pub(crate) mod zipper_iteration_tests {
         //Try with a `descend_to` & `ascend`
         test_loop(&mut zipper,
             |zipper, path| {
-                zipper.descend_to(path);
+                assert!(zipper.try_descend_to(path));
                 assert!(zipper.path_exists());
             },
             |zipper, steps| assert_eq!(zipper.ascend(steps), steps),
@@ -5869,7 +5924,7 @@ pub(crate) mod zipper_iteration_tests {
         test_loop(&mut zipper,
             |zipper, path| {
                 for byte in path {
-                    zipper.descend_to_byte(*byte);
+                    assert!(zipper.descend_to_existing_byte(*byte));
                     assert!(zipper.path_exists());
                 }
             },
@@ -5929,7 +5984,7 @@ pub(crate) mod zipper_iteration_tests {
     pub fn k_path_test8<'a, Z: ZipperIteration + ZipperPath>(mut zipper: Z) {
 
         zipper.reset();
-        zipper.descend_to_byte(b'A');
+        assert!(zipper.descend_to_existing_byte(b'A'));
         assert_eq!(zipper.path_exists(), true);
         let mut observed = zipper.path().to_vec();
         assert_eq!(zipper.descend_first_k_path_observed(1, &mut observed), true);
@@ -5955,7 +6010,7 @@ pub(crate) mod zipper_iteration_tests {
         assert_eq!(zipper.path(), &[1]);
         assert_eq!(&observed[..], zipper.path());
         assert_eq!(zipper.to_next_k_path_observed(1, &mut observed), false);
-        assert_eq!(zipper.path(), &[]);
+        assert!(zipper.path().is_empty());
         assert_eq!(&observed[..], zipper.path());
     }
 
@@ -5976,7 +6031,7 @@ pub(crate) mod zipper_iteration_tests {
         assert_eq!(zipper.path(), K_PATH_TESTA_KEYS[1]);
         assert_eq!(&observed[..], zipper.path());
         assert_eq!(zipper.to_next_k_path_observed(k, &mut observed), false);
-        assert_eq!(zipper.path(), []);
+        assert!(zipper.path().is_empty());
         assert_eq!(&observed[..], zipper.path());
     }
 }
@@ -6129,7 +6184,20 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperUntracked<()> {
-            btm.read_zipper_at_path(path)
+            btm.read_zipper_at_path(path).unwrap()
+    });
+
+    super::zipper_moving_tests::zipper_floating_moving_tests!(read_zipper,
+        |keys: &[&[u8]]| {
+            let mut btm = PathMap::new();
+            keys.iter().for_each(|k| { btm.set_val_at(k, ()); });
+            btm
+        },
+        |btm: &mut PathMap<()>, path: &[u8]| {
+            match btm.read_zipper_at_path(path) {
+                Some(zipper) => crate::zipper::Floating::new(zipper),
+                None => crate::zipper::Floating::missing(path),
+            }
     });
 
     super::zipper_moving_tests::zipper_val_at_tests!(read_zipper,
@@ -6139,7 +6207,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperUntracked<()> {
-            btm.read_zipper_at_path(path)
+            btm.read_zipper_at_path(path).unwrap()
     });
 
     super::zipper_iteration_tests::zipper_iteration_tests!(read_zipper,
@@ -6149,7 +6217,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperUntracked<()> {
-            btm.read_zipper_at_path(path)
+            btm.read_zipper_at_path(path).unwrap()
     });
 
     super::zipper_moving_tests::zipper_moving_tests!(read_zipper_owned,
@@ -6159,7 +6227,20 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperOwned<()> {
-            core::mem::take(btm).into_read_zipper(path)
+            core::mem::take(btm).into_read_zipper(path).unwrap()
+    });
+
+    super::zipper_moving_tests::zipper_floating_moving_tests!(read_zipper_owned,
+        |keys: &[&[u8]]| {
+            let mut btm = PathMap::new();
+            keys.iter().for_each(|k| { btm.set_val_at(k, ()); });
+            btm
+        },
+        |btm: &mut PathMap<()>, path: &[u8]| {
+            match core::mem::take(btm).into_read_zipper(path).ok() {
+                Some(zipper) => crate::zipper::Floating::new(zipper),
+                None => crate::zipper::Floating::missing(path),
+            }
     });
 
     super::zipper_moving_tests::zipper_val_at_tests!(read_zipper_owned,
@@ -6169,7 +6250,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperOwned<()> {
-            core::mem::take(btm).into_read_zipper(path)
+            core::mem::take(btm).into_read_zipper(path).unwrap()
     });
 
     super::zipper_iteration_tests::zipper_iteration_tests!(read_zipper_owned,
@@ -6179,7 +6260,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> ReadZipperOwned<()> {
-            core::mem::take(btm).into_read_zipper(path)
+            core::mem::take(btm).into_read_zipper(path).unwrap()
     });
 
     /// Tests the integrity of values accessed through [ZipperReadOnlyValues::get_val]
@@ -6190,21 +6271,21 @@ mod tests {
         rs.iter().for_each(|r| { btm.set_val_at(r.as_bytes(), *r); });
 
         let root_key = b"ro";
-        let mut zipper = ReadZipperCore::new_with_node_and_path_in(btm.root().unwrap(), false, root_key, root_key.len(), 0, None, global_alloc());
+        let mut zipper = ReadZipperCore::new_with_node_and_path_in(btm.root().unwrap(), false, root_key, root_key.len(), 0, None, global_alloc()).unwrap();
         assert_eq!(zipper.is_val(), false);
-        zipper.descend_to(b"mulus");
+        zipper.try_descend_to(b"mulus");
         assert_eq!(zipper.is_val(), true);
         assert_eq!(zipper.val(), Some(&"romulus"));
 
         let root_key = b"roman";
-        let mut zipper = ReadZipperCore::new_with_node_and_path_in(btm.root().unwrap(), false, root_key, root_key.len(), 0, None, global_alloc());
+        let mut zipper = ReadZipperCore::new_with_node_and_path_in(btm.root().unwrap(), false, root_key, root_key.len(), 0, None, global_alloc()).unwrap();
         assert_eq!(zipper.is_val(), true);
         assert_eq!(zipper.val(), Some(&"roman"));
-        zipper.descend_to(b"e");
+        zipper.try_descend_to(b"e");
         assert_eq!(zipper.is_val(), true);
         assert_eq!(zipper.val(), Some(&"romane"));
         assert_eq!(zipper.ascend(1), 1);
-        zipper.descend_to(b"u");
+        zipper.try_descend_to(b"u");
         assert_eq!(zipper.is_val(), false);
         assert_eq!(zipper.val(), None);
         zipper.descend_until();
@@ -6221,8 +6302,8 @@ mod tests {
         let mut zipper = btm.read_zipper();
 
         //Fork a sub-zipper, and test iteration of that subtree
-        zipper.descend_to(b"rub");
-        let mut sub_zipper = zipper.fork_read_zipper().expect("focus path exists");
+        zipper.try_descend_to(b"rub");
+        let mut sub_zipper = zipper.fork_read_zipper();
         while let Some(&val) = sub_zipper.to_next_get_val() {
             // println!("{val}  {} = {}", std::str::from_utf8(sub_zipper.path()).unwrap(), std::str::from_utf8(&rs[val].as_bytes()[3..]).unwrap());
             assert_eq!(&rs[val].as_bytes()[3..], sub_zipper.path());
@@ -6277,7 +6358,7 @@ mod tests {
         drop(zipper);
 
         //Test iterating using a ReadZipper that has a root that is not the map root
-        let mut reader_z = map.read_zipper_at_path(b"in");
+        let mut reader_z = map.read_zipper_at_path(b"in").unwrap();
         assert_eq!(reader_z.val_count(), N);
         let mut count = 0;
         while let Some(val) = reader_z.to_next_get_val() {
@@ -6297,7 +6378,7 @@ mod tests {
         let mut map: PathMap::<()> = keys.into_iter().map(|k| (k, ())).collect();
 
         // Test val_count & iteration on a ReadZipper
-        let rz = map.read_zipper_at_borrowed_path(b"r");
+        let rz = map.read_zipper_at_borrowed_path(b"r").unwrap();
         assert_eq!(rz.val_count(), R_KEY_CNT);
         let mut count = 0;
         for (_path, _) in rz {
@@ -6342,7 +6423,7 @@ mod tests {
         }
         drop(zipper);
 
-        let mut reader_z = map.read_zipper_at_path([b'i', b'n', 1]);
+        let mut reader_z = map.read_zipper_at_path([b'i', b'n', 1]).unwrap();
         let mut sanity_counter = 0;
         while reader_z.to_next_val() {
             sanity_counter += 1;
@@ -6356,12 +6437,12 @@ mod tests {
         let map: PathMap<()> = keys.into_iter().map(|v| (v, ())).collect();
 
         let mut r0 = map.read_zipper();
-        r0.descend_to_byte(0);
+        r0.descend_to_existing_byte(0);
         assert_eq!(r0.path_exists(), true);
-        let mut r1 = r0.fork_read_zipper().expect("focus path exists");
+        let mut r1 = r0.fork_read_zipper();
         assert_eq!(r1.to_next_sibling_byte(), None);
         assert_eq!(r1.child_mask().0[0], (1<<3) | (1<<4) | (1<<5));
-        r1.descend_to_byte(3);
+        assert!(r1.descend_to_existing_byte(3));
         assert_eq!(r1.path_exists(), true);
         assert_eq!(r1.child_mask().0[0], 0);
         assert!(r1.to_next_sibling_byte().is_some());
@@ -6391,7 +6472,7 @@ mod tests {
         ];
         let family: PathMap<i32> = exprs.iter().enumerate().map(|(i, k)| (k, i as i32)).collect();
 
-        let mut parent_zipper = family.read_zipper_at_path(parent_path.as_bytes());
+        let mut parent_zipper = family.read_zipper_at_path(parent_path.as_bytes()).unwrap();
 
         assert!(family.path_exists_at(parent_path));
 
@@ -6412,10 +6493,10 @@ mod tests {
         let rs = ["arrow", "bow", "cannon", "roman", "romane", "romanus", "romulus", "rubens", "ruber", "rubicon", "rubicundus", "rom'i"];
         let btm: PathMap<u64> = rs.into_iter().enumerate().map(|(i, k)| (k, i as u64)).collect();
 
-        let mut zipper = btm.read_zipper_at_path(b"roma");
+        let mut zipper = btm.read_zipper_at_path(b"roma").unwrap();
         assert_eq!(format!("roma{}", std::str::from_utf8(zipper.path()).unwrap()), "roma");
         assert_eq!(std::str::from_utf8(zipper.origin_path()).unwrap(), "roma");
-        zipper.descend_to(b"n");
+        zipper.try_descend_to(b"n");
         assert_eq!(format!("roma{}", std::str::from_utf8(zipper.path()).unwrap()), "roman");
         assert_eq!(std::str::from_utf8(zipper.origin_path()).unwrap(), "roman");
         let mut observed = zipper.path().to_vec();
@@ -6495,14 +6576,14 @@ mod tests {
         assert_eq!(map.remove_val_at(b"ba", false), Some(()));
         assert_eq!(map.remove_val_at(b"bb", false), Some(()));
 
-        let zipper = map.read_zipper_at_path(b"ba");
+        let zipper = map.read_zipper_at_path(b"ba").unwrap();
         assert!(zipper.path_exists());
         assert!(!zipper.is_val());
         assert_eq!(zipper.is_shared(), false);
         assert_eq!(zipper.shared_node_id(), None);
 
         let mut zipper = map.read_zipper();
-        zipper.descend_to(b"ba");
+        zipper.try_descend_to(b"ba");
         assert!(zipper.path_exists());
         assert!(!zipper.is_val());
         assert_eq!(zipper.is_shared(), false);
@@ -6561,7 +6642,7 @@ mod tests {
 
         //Test descending a read zipper
         let mut rz = map.read_zipper();
-        rz.descend_to(b"one.");
+        rz.try_descend_to(b"one.");
 
         //We should be at a node boundary, as long as this part of the path got encoded as a PairNode (or a ByteNode)
         let node = rz.try_borrow_focus().unwrap();
@@ -6572,7 +6653,7 @@ mod tests {
         drop(rz);
 
         //Test creating a read zipper at the location, using `read_zipper_at_path`
-        let rz = map.read_zipper_at_borrowed_path(b"one.two.");
+        let rz = map.read_zipper_at_borrowed_path(b"one.two.").unwrap();
 
         //We should be at a node boundary, as long as this part of the path got encoded as a PairNode (or a ByteNode)
         let node = rz.try_borrow_focus().unwrap();
@@ -6584,7 +6665,7 @@ mod tests {
 
         //Test creating a read zipper from a ZipperHead
         let zh = map.zipper_head();
-        let rz = zh.read_zipper_at_borrowed_path(b"one.two.three.").unwrap();
+        let rz = zh.read_zipper_at_borrowed_path(b"one.two.three.").unwrap().unwrap();
 
         // We should be at a node boundary, as long as this part of the path got encoded as a PairNode (or a ByteNode)
         let node = rz.try_borrow_focus().unwrap();
@@ -6624,7 +6705,11 @@ mod tests {
     #[test]
     fn descend_last_val_skips_dangling_paths_and_includes_focus() {
         fn check<Z: ZipperIteration + ZipperPath>(mut z: Z, start: &[u8], expected: Option<&[u8]>) {
-            z.descend_to(start);
+            if !z.try_descend_to(start) {
+                assert!(expected.is_none());
+                assert!(z.at_root());
+                return;
+            }
             let mut observed = start.to_vec();
             assert_eq!(z.descend_last_val_observed(&mut observed), expected.is_some());
             assert_eq!(z.path(), expected.unwrap_or(start));
@@ -6649,8 +6734,8 @@ mod tests {
             check(PathTracker::new(map.read_zipper()), start, expected);
             check(map.clone().into_write_zipper(b""), start, expected);
         }
-        check(map.read_zipper_at_path(b"a"), b"", Some(b"a"));
-        check(map.read_zipper_at_path(b"b"), b"", None);
+        check(map.read_zipper_at_path(b"a").unwrap(), b"", Some(b"a"));
+        check(map.read_zipper_at_path(b"b").unwrap(), b"", None);
 
         for key in [b"a".as_slice(), b"aa", b"c"] {
             map.write_zipper_at_path(key).remove_val(false);
@@ -6677,7 +6762,8 @@ mod tests {
 
         //A root that does not exist, with an existing sibling on one side or both
         for root in [&[0u8, 0, 2][..], &[0u8, 0, 0], &[0u8, 0, 4]] {
-            let mut rz = map.read_zipper_at_path(root);
+            assert!(map.read_zipper_at_path(root).is_none());
+            let mut rz = Floating::<ReadZipperUntracked<'_, 'static, u64>>::missing(root);
             assert!(!rz.path_exists());
             assert_eq!(rz.to_next_sibling_byte(), None, "root {root:?}");
             assert_eq!(rz.origin_path(), root, "root {root:?}");
@@ -6686,7 +6772,7 @@ mod tests {
             assert_eq!(rz.origin_path(), root, "root {root:?}");
             assert_eq!(rz.val(), None);
             assert!(rz.at_root());
-            assert_eq!(rz.path(), &[]);
+            assert!(rz.path().is_empty());
             //The zipper must still be usable afterwards
             rz.reset();
             assert!(!rz.path_exists());
@@ -6695,7 +6781,7 @@ mod tests {
 
         //A root that exists, with an existing sibling
         for (root, val) in [(&[0u8, 0, 1][..], 7u64), (&[0u8, 0, 3], 161)] {
-            let mut rz = map.read_zipper_at_path(root);
+            let mut rz = map.read_zipper_at_path(root).unwrap();
             assert_eq!(rz.to_next_sibling_byte(), None);
             assert_eq!(rz.to_prev_sibling_byte(), None);
             assert_eq!(rz.origin_path(), root);
@@ -6703,8 +6789,8 @@ mod tests {
         }
 
         //Below the root the step works as before, in both directions
-        let mut rz = map.read_zipper_at_path(&[0u8, 0]);
-        rz.descend_to(&[1u8]);
+        let mut rz = map.read_zipper_at_path(&[0u8, 0]).unwrap();
+        rz.try_descend_to(&[1u8]);
         assert_eq!(rz.to_next_sibling_byte(), Some(3));
         assert_eq!(rz.val(), Some(&161));
         assert_eq!(rz.to_prev_sibling_byte(), Some(1));
@@ -6733,19 +6819,19 @@ mod tests {
         //Roots at every depth inside the shared prefix
         for root_len in 0..=4 {
             let root = &[1u8, 1, 1, 1][..root_len];
-            let mut rz = map.read_zipper_at_path(root);
-            rz.descend_to(&[1u8, 1, 1, 1, 2][root_len..]);
+            let mut rz = map.read_zipper_at_path(root).unwrap();
+            rz.try_descend_to(&[1u8, 1, 1, 1, 2][root_len..]);
             assert!(rz.path_exists(), "root {root:?}");
             assert_eq!(rz.to_next_sibling_byte(), Some(3), "root {root:?}");
             //Movement after the sibling step exercises the regularized invariant
-            rz.descend_to(&[2u8, 2]);
+            rz.try_descend_to(&[2u8, 2]);
             assert_eq!(rz.val(), Some(&32), "root {root:?}");
             rz.ascend(2);
             assert_eq!(rz.to_prev_sibling_byte(), Some(2), "root {root:?}");
-            rz.descend_to(&[3u8, 1]);
+            rz.try_descend_to(&[3u8, 1]);
             assert_eq!(rz.val(), Some(&23), "root {root:?}");
             rz.reset();
-            rz.descend_to(&[1u8, 1, 1, 1, 3, 0, 0][root_len..]);
+            rz.try_descend_to(&[1u8, 1, 1, 1, 3, 0, 0][root_len..]);
             assert_eq!(rz.val(), Some(&30), "root {root:?}");
         }
     }
@@ -6825,7 +6911,7 @@ mod tests {
         assert_eq!(from_first_byte.descend_first_byte(), Some(0));
 
         let mut from_path = map.read_zipper();
-        from_path.descend_to(&[0u8]);
+        from_path.try_descend_to(&[0u8]);
         assert_eq!(from_first_byte.path(), from_path.path());
         assert!(from_path.to_next_val());
 
@@ -6843,7 +6929,7 @@ mod tests {
         assert_eq!(exact_from_first_byte.descend_first_byte(), Some(0));
 
         let mut exact_from_path = exact_item_map.read_zipper();
-        exact_from_path.descend_to(&[0u8]);
+        exact_from_path.try_descend_to(&[0u8]);
         assert_eq!(exact_from_first_byte.path(), exact_from_path.path());
         assert!(exact_from_path.to_next_val());
 
@@ -6873,7 +6959,7 @@ mod tests {
             assert_eq!(after_ascent.path(), &prefix, "{label}");
 
             let mut direct = map.read_zipper();
-            direct.descend_to(&prefix);
+            direct.try_descend_to(&prefix);
             assert_eq!(after_ascent.path(), direct.path(), "{label}");
             assert!(direct.to_next_val(), "direct to_next_val after {label}");
 
@@ -6890,14 +6976,14 @@ mod tests {
         map.insert(b"wxyz", 11);
 
         let mut after_sibling = map.read_zipper();
-        after_sibling.descend_to(b"a");
+        after_sibling.try_descend_to(b"a");
         assert_eq!(after_sibling.to_next_sibling_byte(), Some(b'w'));
         assert_eq!(after_sibling.path(), b"w");
         assert_eq!(after_sibling.to_next_sibling_byte(), None);
         assert_eq!(after_sibling.path(), b"w");
 
         let mut direct = map.read_zipper();
-        direct.descend_to(b"w");
+        direct.try_descend_to(b"w");
         assert!(direct.to_next_val());
 
         assert!(after_sibling.to_next_val());
@@ -6913,7 +6999,7 @@ mod tests {
         assert!(from_k_path.descend_first_k_path(2));
 
         let mut from_path = map.read_zipper();
-        from_path.descend_to(from_k_path.path());
+        from_path.try_descend_to(from_k_path.path());
         assert_eq!(from_k_path.path(), from_path.path());
         assert!(from_path.to_next_k_path(2));
 
@@ -7001,7 +7087,7 @@ mod tests {
     fn read_zipper_descend_first_byte_after_exhausted_k_path_and_ascent() {
         let m: PathMap<()> = [&b"ab"[..], b"wxyz"].into_iter().collect();
         let mut z = m.read_zipper();
-        z.descend_to(b"w");
+        z.try_descend_to(b"w");
         assert!(z.descend_first_k_path(1));
         assert_eq!(z.path(), b"wx");
         assert!(!z.to_next_k_path(1));
@@ -7063,12 +7149,12 @@ mod tests {
             let m: PathMap<()> = paths.iter().copied().collect();
             let mut z = m.read_zipper();
             match movement {
-                Movement::DescendTo => z.descend_to(&[0, 1, 1]),
+                Movement::DescendTo => { assert!(z.try_descend_to(&[0, 1, 1])); }
                 Movement::MoveToPath => {
-                    z.move_to_path(&[3, 2, 3, 3]);
+                    z.move_to_existing_path(&[3, 2, 3, 3]);
                 }
                 Movement::DescendToThenUntil => {
-                    z.descend_to(&[0, 1]);
+                    z.try_descend_to(&[0, 1]);
                     assert!(z.descend_until(), "{name}");
                     assert_eq!(z.path(), &[0, 1, 1, 1], "{name}");
                 }
@@ -7140,7 +7226,7 @@ mod tests {
             (b"bcccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", b"", 70), //to_next_k_path returns to root when overshooting a Looooooong path
             ]
         {
-            let mut z = m.read_zipper();
+            let mut z = Floating::new(m.read_zipper());
 
             z.descend_to(missing_path);
 
@@ -7170,7 +7256,7 @@ mod tests {
 
         for (name, paths, missing_path, expected_byte) in cases {
             let m: PathMap<()> = paths.iter().copied().collect();
-            let mut z = m.read_zipper();
+            let mut z = Floating::new(m.read_zipper());
             z.descend_to(missing_path);
             assert!(!z.path_exists(), "{name}");
             assert_eq!(z.descend_first_byte(), None, "{name}");
@@ -7188,7 +7274,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mut z = m.read_zipper_at_path(&[1, 12, 4, 5, 4]);
+        let mut z = Floating::new(m.read_zipper_at_path(&[1, 12, 4, 5, 4]).unwrap());
         z.descend_to(&[12, 12]);
         z.descend_to(&[173, 37, 23]);
         assert_eq!(z.descend_first_byte(), None);
@@ -7199,7 +7285,7 @@ mod tests {
     #[test]
     fn read_zipper_to_next_step_after_missing_path() {
         let m: PathMap<()> = [&[0u8][..], &[7], &[14, 5]].into_iter().collect();
-        let mut z = m.read_zipper_at_path(&[14, 5]);
+        let mut z = Floating::new(m.read_zipper_at_path(&[14, 5]).unwrap());
         z.descend_to_byte(11);
         z.descend_to_byte(13);
         assert_eq!(z.descend_first_byte(), None);
@@ -7210,7 +7296,7 @@ mod tests {
     #[test]
     fn read_zipper_to_next_val_does_not_escape_zipper_root_after_missing_path() {
         let m: PathMap<()> = [&[7u8, 167, 36, 166, 110][..]].into_iter().collect();
-        let mut z = m.read_zipper_at_path(&[7, 167, 36, 166, 110]);
+        let mut z = Floating::new(m.read_zipper_at_path(&[7, 167, 36, 166, 110]).unwrap());
         z.descend_to(&[45, 47, 220]);
         assert_eq!(z.descend_first_byte(), None);
         assert_eq!(z.ascend(1), 1);
@@ -7220,7 +7306,7 @@ mod tests {
     #[test]
     fn read_zipper_to_next_sibling_after_missing_path_below_leaf() {
         let m: PathMap<()> = [&[10u8][..], &[20], &[30]].into_iter().collect();
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.descend_to(&[10, 99]);
         assert_eq!(z.descend_first_byte(), None);
         assert!(z.ascend_byte());
@@ -7239,7 +7325,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.move_to_path(&[133, 52, 64, 90]);
         assert_eq!(z.to_next_sibling_byte(), None);
         assert_eq!(z.ascend(2), 2);
@@ -7250,13 +7336,13 @@ mod tests {
     fn read_zipper_missing_dense_path_uses_lower_bound_for_iteration() {
         let m: PathMap<()> = [&b"a"[..], b"b", b"z"].into_iter().collect();
 
-        let mut sibling = m.read_zipper();
+        let mut sibling = Floating::new(m.read_zipper());
         sibling.move_to_path(b"m");
         assert!(!sibling.path_exists());
         assert_eq!(sibling.to_next_sibling_byte(), Some(b'z'));
         assert_eq!(sibling.path(), b"z");
 
-        let mut value = m.read_zipper();
+        let mut value = Floating::new(m.read_zipper());
         value.move_to_path(b"mm");
         assert!(!value.path_exists());
         assert_eq!(value.to_next_sibling_byte(), None);
@@ -7270,10 +7356,10 @@ mod tests {
     #[test]
     fn read_zipper_sibling_moves_do_not_escape_zipper_root() {
         let m: PathMap<()> = [&[4u8][..], &[5]].into_iter().collect();
-        let mut z = m.read_zipper_at_path(&[4]);
+        let mut z = m.read_zipper_at_path(&[4]).unwrap();
         assert_eq!(z.to_next_sibling_byte(), None);
         let m: PathMap<()> = [&[14u8][..], &[15]].into_iter().collect();
-        let mut z = m.read_zipper_at_path(&[15]);
+        let mut z = m.read_zipper_at_path(&[15]).unwrap();
         assert_eq!(z.to_prev_sibling_byte(), None);
     }
 
@@ -7352,11 +7438,11 @@ mod tests {
 
         type Rz<'a> = ReadZipperUntracked<'a, 'static, u64>;
         let ways: Vec<(&str, Box<dyn Fn(&mut Rz)>)> = vec![
-            ("descend_to([0])", Box::new(|z: &mut Rz| { z.descend_to(&[0u8]); })),
-            ("descend_to_byte(0)", Box::new(|z: &mut Rz| { z.descend_to_byte(0); })),
+            ("descend_to([0])", Box::new(|z: &mut Rz| { z.try_descend_to(&[0u8]); })),
+            ("descend_to_byte(0)", Box::new(|z: &mut Rz| { z.descend_to_existing_byte(0); })),
             ("descend_indexed_byte(0)", Box::new(|z: &mut Rz| { z.descend_indexed_byte(0); })),
             ("descend_to_existing_byte(0)", Box::new(|z: &mut Rz| { z.descend_to_existing_byte(0); })),
-            ("move_to_path([0])", Box::new(|z: &mut Rz| { z.move_to_path(&[0u8]); })),
+            ("move_to_path([0])", Box::new(|z: &mut Rz| { z.move_to_existing_path(&[0u8]); })),
             ("descend_first_byte()", Box::new(|z: &mut Rz| { z.descend_first_byte(); })),
             ("to_next_step()", Box::new(|z: &mut Rz| { z.to_next_step(); })),
             ("descend_first_k_path(1)", Box::new(|z: &mut Rz| { z.descend_first_k_path(1); })),
@@ -7418,17 +7504,17 @@ mod tests {
     #[test]
     fn read_zipper_fork_root_to_next_step_terminates() {
         let mut m = PathMap::<u64>::new(); m.set_val_at(&[0u8,0,2,3,0], 1); m.create_path(&[0u8,3]);
-        let rz = m.read_zipper_at_path(&[0u8,3]);
-        let mut f = rz.fork_read_zipper().expect("focus path exists");
+        let rz = m.read_zipper_at_path(&[0u8,3]).unwrap();
+        let mut f = rz.fork_read_zipper();
         assert!(!f.ascend_byte());        // fad58f4: true (release) / subtract-with-overflow (debug)
-        let mut f = rz.fork_read_zipper().expect("focus path exists");
+        let mut f = rz.fork_read_zipper();
         assert!(!f.to_next_step());       // fad58f4: never returns
     }
 
     #[test]
     fn read_zipper_empty_node_below_dangling_path_ascend() {
         let mut m = PathMap::<u64>::new(); m.set_val_at(&[0u8,0,2], 1); m.create_path(&[0u8,3]);
-        let mut z = m.read_zipper_at_path(&[0u8,3]);
+        let mut z = Floating::new(m.read_zipper_at_path(&[0u8,3]).unwrap());
         z.descend_to(&[1u8]);
         assert_eq!(z.descend_first_byte(), None);
         assert!(z.ascend_byte());         // fad58f4: panic at empty_node.rs:68 (unreachable!)
@@ -7438,22 +7524,22 @@ mod tests {
     #[test]
     fn read_zipper_missing_focus_between_key0_and_descendant_key1() {
         let m: PathMap<()> = [&b"a"[..], b"abcd"].into_iter().collect();
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.descend_to(b"aa");
         assert_eq!(z.to_next_sibling_byte(), Some(b'b'));
         assert_eq!(z.path(), b"ab");
 
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.descend_to(b"aaa");
         assert_eq!(z.to_next_sibling_byte(), None);
         assert_eq!(z.path(), b"aaa");
 
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.descend_to(b"aa");
         assert!(z.to_next_k_path(1));
         assert_eq!(z.path(), b"ab");
 
-        let mut z = m.read_zipper();
+        let mut z = Floating::new(m.read_zipper());
         z.descend_to(b"aaa");
         assert!(!z.to_next_k_path(1));
         assert_eq!(z.path(), b"aa");
@@ -7477,12 +7563,12 @@ mod tests {
     #[test]
     fn read_zipper_rooted_to_next_val_exhaustion() {
         let m: PathMap<()> = [&[1u8,2,3][..], &[1,5]].into_iter().collect();
-        let mut z = m.read_zipper_at_path(&[1,2]);
+        let mut z = m.read_zipper_at_path(&[1,2]).unwrap();
         assert!(z.to_next_val());
         assert!(!z.to_next_val());
         assert!(z.at_root());
         assert_eq!(z.descend_first_byte(), Some(3));        // fad58f4: None
-        let mut z = m.read_zipper_at_path(&[1,2]);
+        let mut z = m.read_zipper_at_path(&[1,2]).unwrap();
         assert!(z.to_next_val());
         assert!(!z.to_next_val());
         assert!(z.to_next_step());                          // fad58f4: false
@@ -7492,30 +7578,31 @@ mod tests {
     #[test]
     fn read_zipper_prev_sibling_cases() {
         let m: PathMap<()> = [&[10u8][..], &[20], &[70]].into_iter().collect();   // dense node
-        let mut z = m.read_zipper(); z.descend_to(&[70]);
+        let mut z = Floating::new(m.read_zipper()); z.descend_to(&[70]);
         assert_eq!(z.to_prev_sibling_byte(), Some(20));     // fad58f4 and master: Some(10)
-        let mut z = m.read_zipper(); z.descend_to(&[60]);   // nonexistent byte
+        let mut z = Floating::new(m.read_zipper()); z.descend_to(&[60]);   // nonexistent byte
         assert_eq!(z.to_prev_sibling_byte(), Some(20));     // fad58f4 debug: assert in bit_sibling
         let m: PathMap<()> = [&[10u8,1][..], &[200,1]].into_iter().collect();     // line-list node
-        let mut z = m.read_zipper(); z.descend_to(&[100]);
+        let mut z = Floating::new(m.read_zipper()); z.descend_to(&[100]);
         assert_eq!(z.to_prev_sibling_byte(), Some(10));     // fad58f4 and master: None
     }
 
     #[test]
     fn read_zipper_forks_handle_missing_paths_and_empty_roots() {
         let mut map = PathMap::<u64>::new();
-        assert!(map.read_zipper().fork_read_zipper().is_some());
-        assert!(map.clone().into_read_zipper(b"").fork_read_zipper().is_some());
+        assert!(map.read_zipper().fork_read_zipper().at_root());
+        assert!(map.clone().into_read_zipper_at_root().fork_read_zipper().at_root());
         map.insert(b"ab", 7);
-        assert!(map.read_zipper_at_path(b"missing").fork_read_zipper().is_none());
-        assert!(map.clone().into_read_zipper(b"missing").fork_read_zipper().is_none());
+        assert!(map.read_zipper_at_path(b"missing").is_none());
+        let returned_map = map.clone().into_read_zipper(b"missing").err().expect("missing root");
+        assert_eq!(returned_map.val_at(b"ab"), Some(&7));
 
         // The associated type must expose val_at through the trait bound alone.
         fn check_val_at<Z: ZipperForking<u64>>(zipper: Z) {
-            let fork = zipper.fork_read_zipper().unwrap();
+            let fork = zipper.fork_read_zipper();
             assert_eq!(fork.val_at(b"b"), Some(&7));
         }
-        check_val_at(map.read_zipper_at_path(b"a"));
-        check_val_at(map.into_read_zipper(b"a"));
+        check_val_at(map.read_zipper_at_path(b"a").unwrap());
+        check_val_at(map.into_read_zipper(b"a").unwrap());
     }
 }

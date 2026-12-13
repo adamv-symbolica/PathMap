@@ -237,25 +237,23 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> PathMap<V, A> {
 
     /// Creates a new read-only [Zipper], with the specified path from the root of the map; This method is much more
     /// efficient than [read_zipper_at_path](Self::read_zipper_at_path), but means the resulting zipper is bound by
-    /// the `'path` lifetime
-    pub fn read_zipper_at_borrowed_path<'path>(&self, path: &'path[u8]) -> ReadZipperUntracked<'_, 'path, V, A> {
+    /// the `'path` lifetime. Returns `None` when the path is missing.
+    pub fn read_zipper_at_borrowed_path<'path>(&self, path: &'path[u8]) -> Option<ReadZipperUntracked<'_, 'path, V, A>> {
+        if path.is_empty() {
+            return Some(self.read_zipper());
+        }
         self.ensure_root();
-        let root_val = match path.len() == 0 {
-            true => unsafe{ &*self.root_val.get() }.as_ref(),
-            false => None
-        };
-        ReadZipperUntracked::new_with_node_and_path_in(self.root().unwrap(), path.as_ref(), path.len(), 0, root_val, self.alloc.clone())
+        ReadZipperUntracked::new_with_node_and_path_in(self.root().unwrap(), path, path.len(), 0, None, self.alloc.clone())
     }
 
-    /// Creates a new read-only [Zipper], with the `path` specified from the root of the map
-    pub fn read_zipper_at_path<K: AsRef<[u8]>>(&self, path: K) -> ReadZipperUntracked<'_, 'static, V, A> {
-        self.ensure_root();
+    /// Creates a new [Zipper] at the given path, or returns `None` when it is missing.
+    pub fn read_zipper_at_path<K: AsRef<[u8]>>(&self, path: K) -> Option<ReadZipperUntracked<'_, 'static, V, A>> {
         let path = path.as_ref();
-        let root_val = match path.len() == 0 {
-            true => unsafe{ &*self.root_val.get() }.as_ref(),
-            false => None
-        };
-        ReadZipperUntracked::new_with_node_and_cloned_path_in(self.root().unwrap(), path, path.len(), 0, root_val, self.alloc.clone())
+        if path.is_empty() {
+            return Some(self.read_zipper());
+        }
+        self.ensure_root();
+        ReadZipperUntracked::new_with_node_and_cloned_path_in(self.root().unwrap(), path, path.len(), 0, None, self.alloc.clone())
     }
 
     /// Creates a new [write zipper](ZipperWriting) starting at the root of the `PathMap`
@@ -296,9 +294,14 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> PathMap<V, A> {
     }
 
     /// Transforms the map into a [Zipper], which is handy when you need to embed the zipper in another
-    /// struct without a lifetime parameter
-    pub fn into_read_zipper<K: AsRef<[u8]>>(self, path: K) -> ReadZipperOwned<V, A> {
+    /// struct without a lifetime parameter. Returns the map if the requested path is missing.
+    pub fn into_read_zipper<K: AsRef<[u8]>>(self, path: K) -> Result<ReadZipperOwned<V, A>, Self> {
         ReadZipperOwned::new_with_map(self, path)
+    }
+
+    /// Consumes the map and returns an owned read zipper at its root.
+    pub fn into_read_zipper_at_root(self) -> ReadZipperOwned<V, A> {
+        self.into_read_zipper([]).ok().expect("the map root always exists")
     }
 
     /// Transforms the map into a [WriteZipperOwned], which is handy when you need to embed the zipper
@@ -327,23 +330,16 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> PathMap<V, A> {
 
     /// Returns `true` if the map contains a value at the specified key, otherwise returns `false`
     pub fn contains<K: AsRef<[u8]>>(&self, k: K) -> bool {
-        let k = k.as_ref();
-
-        //NOTE: Here is the old impl traversing without the zipper.  The zipper version appears to be
-        // nearly the same perf.  All averages within 3% in both directions, and the zipper impl being
-        // faster as often as the native (non-zipper) version
-        // let (node, remaining_key) = traverse_to_leaf(self.root.borrow(), k);
-        // node.node_contains_val(remaining_key)
-
-        let zipper = self.read_zipper_at_borrowed_path(k);
-        zipper.is_val()
+        self.val_at(k).is_some()
     }
 
     /// Returns `true` if `path` is contained within the map, or `false` otherwise
     pub fn path_exists_at<K: AsRef<[u8]>>(&self, path: K) -> bool {
         let path = path.as_ref();
-        let zipper = self.read_zipper_at_borrowed_path(path);
-        zipper.path_exists()
+        path.is_empty() || self.root().is_some_and(|root| {
+            let (node, key, _) = crate::zipper::node_along_path(root, path, None, false);
+            key.is_empty() || node.as_tagged().node_contains_partial_key(key)
+        })
     }
 
     /// Deprecated alias for [`PathMap::path_exists_at`]
@@ -633,8 +629,8 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for PathMap
         if path.is_empty() {
             return self.root_val();
         }
-        let zipper = self.read_zipper_at_borrowed_path(path);
-        zipper.get_val()
+        let (node, key, value) = crate::zipper::node_along_path(self.root()?, path, None, false);
+        if key.is_empty() { value } else { node.as_tagged().node_get_val(key) }
     }
 }
 
@@ -1175,11 +1171,11 @@ mod tests {
         assert_eq!(map.read_zipper().get_val(), None);
         assert_eq!(map.set_val_at([], 1), None);
         assert_eq!(map.read_zipper().get_val(), Some(&1));
-        assert_eq!(map.read_zipper_at_borrowed_path(&[]).get_val(), Some(&1));
-        assert_eq!(map.read_zipper_at_path([]).get_val(), Some(&1));
+        assert_eq!(map.read_zipper_at_borrowed_path(&[]).unwrap().get_val(), Some(&1));
+        assert_eq!(map.read_zipper_at_path([]).unwrap().get_val(), Some(&1));
         assert_eq!(map.remove_val_at([], true), Some(1));
-        assert_eq!(map.read_zipper_at_borrowed_path(&[]).get_val(), None);
-        assert_eq!(map.read_zipper_at_path([]).get_val(), None);
+        assert_eq!(map.read_zipper_at_borrowed_path(&[]).unwrap().get_val(), None);
+        assert_eq!(map.read_zipper_at_path([]).unwrap().get_val(), None);
 
         //Through ZipperHeads
         let map_head = map.zipper_head();
@@ -1338,7 +1334,7 @@ mod tests {
     fn owned_read_zipper_test() {
         let table = ["A", "AB", "Ab", "ABC", "ABc", "ABCD", "B"];
         let map: PathMap<usize> = table.iter().enumerate().map(|(n, s)| (s, n)).collect();
-        let mut zipper = map.into_read_zipper(b"AB");
+        let mut zipper = map.into_read_zipper(b"AB").unwrap();
 
         let expected = [3, 5, 4];
         let mut i = 0;

@@ -155,12 +155,35 @@ def Dec.bool (d : Dec) : Option (Bool × Dec) :=
 
 /-! ## Interpreter state -/
 
+inductive ReadCursor where
+  | floating (z : Zip V)
+  | grounded (z : Zip.Grounded V)
+
+def ReadCursor.val : ReadCursor → Zip V
+  | .floating z => z
+  | .grounded z => z.val
+
+def ReadCursor.step (read : ReadCursor) (f : Zip V → α × Zip V)
+    (g : Zip.Grounded V → α × Zip.Grounded V) : α × ReadCursor :=
+  match read with
+  | .floating z => let (a, next) := f z; (a, .floating next)
+  | .grounded z => let (a, next) := g z; (a, .grounded next)
+
+def ReadCursor.fork : ReadCursor → Option (Zip V)
+  | .floating z => z.forkReadZipper
+  | .grounded z => some z.forkReadZipper.val
+
+def ReadCursor.rootExists (read : ReadCursor) (p : Path) : Bool :=
+  match read with
+  | .floating z => z.trie.pathExists p
+  | .grounded z => (Zip.Grounded.openAt { z.val with root := p, path := [] } z.closed).isSome
+
 /-- Two maps, two zippers: `wz` writes into map0, `rz` reads map1.  Keeping the
 read source in a *separate* map is what lets the real crate hold both zippers at
 once. -/
 structure St where
   wz : Zip V
-  rz : Zip V
+  read : ReadCursor
   out : List String
   step : Nat
   /-- Read source is an `ArenaCompactTree` rather than a `PathMap`.
@@ -173,6 +196,8 @@ structure St where
   iteration operation, and the whole final trie -- is compared in full, which is
   the point: ACT is a second implementation of the same specification. -/
   act : Bool
+
+def St.rz (s : St) : Zip V := s.read.val
 
 /-- The per-step fingerprint of one zipper. -/
 def fingerprint (z : Zip V) : String :=
@@ -233,15 +258,18 @@ where
         let (moved, z') := z.toNextKPath k
         if moved then go n z' (z'.path :: acc) else (acc.reverse, z')
 
-/-- Apply `f` to the zipper selected by `t`. -/
-def onTarget (s : St) (t : Nat) (f : Zip V → α × Zip V) : α × St :=
+/-- Apply movement to the selected zipper. Grounded read transitions carry proofs. -/
+def onTarget (s : St) (t : Nat) (f : Zip V → α × Zip V)
+    (g : Zip.Grounded V → α × Zip.Grounded V) : α × St :=
   if t == 0 then let (a, z) := f s.wz; (a, { s with wz := z })
-  else let (a, z) := f s.rz; (a, { s with rz := z })
+  else let (a, z) := s.read.step f g; (a, { s with read := z })
 
-/-- Apply an observing operation to the zipper selected by `t`. -/
-def onTargetObs (s : St) (t : Nat) (f : Zip V → Bool × Path × Zip V) : Bool × Path × St :=
-  if t == 0 then let (a, o, z) := f s.wz; (a, o, { s with wz := z })
-  else let (a, o, z) := f s.rz; (a, o, { s with rz := z })
+def onTargetObs (s : St) (t : Nat) (f : Zip V → Bool × Path × Zip V)
+    (g : Zip.Grounded V → Bool × Path × Zip.Grounded V) : Bool × Path × St :=
+  let ((moved, path), next) := onTarget s t
+    (fun z => let (a, p, next) := f z; ((a, p), next))
+    (fun z => let (a, p, next) := g z; ((a, p), next))
+  (moved, path, next)
 
 /-- Read the zipper selected by `t`. -/
 def getTarget (s : St) (t : Nat) : Zip V := if t == 0 then s.wz else s.rz
@@ -253,64 +281,64 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
   let op := opRaw.toNat % d.opCount
   match op with
   | 0 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
-            let (_, s) := onTarget s t (fun z => ((), z.descendTo p))
+            let (_, s) := onTarget s t (fun z => ((), z.descendTo p)) (fun z => ((), (z.descendToExisting p).2))
             some (emit s "descend_to" (hexPath p), d)
   | 1 => do let (t, d) ← d.mod 2; let (b, d) ← d.pathByte
-            let (_, s) := onTarget s t (fun z => ((), z.descendToByte b))
+            let (_, s) := onTarget s t (fun z => ((), z.descendToByte b)) (fun z => ((), (z.descendToExistingByte b).2))
             some (emit s "descend_to_byte" (hexByte b), d)
   | 2 => do let (t, d) ← d.mod 2; let (n, d) ← d.mod 8
-            let (r, s) := onTarget s t (fun z => z.ascend n)
+            let (r, s) := onTarget s t (fun z => z.ascend n) (fun z => z.ascend n)
             some (emit s "ascend" (toString r), d)
   | 3 => do let (t, d) ← d.mod 2
-            let (r, s) := onTarget s t (fun z => z.ascendByte)
+            let (r, s) := onTarget s t (fun z => z.ascendByte) (fun z => z.ascendByte)
             some (emit s "ascend_byte" (showBool r), d)
   | 4 => do let (t, d) ← d.mod 2
-            let (_, s) := onTarget s t (fun z => ((), z.reset))
+            let (_, s) := onTarget s t (fun z => ((), z.reset)) (fun z => ((), z.reset))
             some (emit s "reset" "-", d)
   | 5 => do let (t, d) ← d.mod 2
-            let (r, s) := onTarget s t (fun z => z.descendFirstByte)
+            let (r, s) := onTarget s t (fun z => z.descendFirstByte) (fun z => z.descendFirstByte)
             some (emit s "descend_first_byte" (showByteOpt r), d)
   | 6 => do let (t, d) ← d.mod 2
-            let (r, s) := onTarget s t (fun z => z.descendLastByte)
+            let (r, s) := onTarget s t (fun z => z.descendLastByte) (fun z => z.descendLastByte)
             some (emit s "descend_last_byte" (showByteOpt r), d)
   | 7 => do let (t, d) ← d.mod 2; let (i, d) ← d.mod 6
-            let (r, s) := onTarget s t (fun z => z.descendIndexedByte i)
+            let (r, s) := onTarget s t (fun z => z.descendIndexedByte i) (fun z => z.descendIndexedByte i)
             some (emit s "descend_indexed_byte" (showByteOpt r), d)
   | 8 => do let (t, d) ← d.mod 2
-            let (r, s) := onTarget s t (fun z => z.descendUntil)
+            let (r, s) := onTarget s t (fun z => z.descendUntil) (fun z => z.descendUntil)
             some (emit s "descend_until" (showBool r), d)
   | 9 => do let (t, d) ← d.mod 2
-            let (r, s) := onTarget s t (fun z => z.ascendUntil)
+            let (r, s) := onTarget s t (fun z => z.ascendUntil) (fun z => z.ascendUntil)
             some (emit s "ascend_until" (toString r), d)
   | 10 => do let (t, d) ← d.mod 2
-             let (r, s) := onTarget s t (fun z => z.ascendUntilBranch)
+             let (r, s) := onTarget s t (fun z => z.ascendUntilBranch) (fun z => z.ascendUntilBranch)
              some (emit s "ascend_until_branch" (toString r), d)
   | 11 => do let (t, d) ← d.mod 2
              -- Skipped at the zipper root: `ReadZipper::to_next_sibling_byte`
              -- escapes its own root there (see the notes in `Zip.toNextSiblingByte`).
              if (getTarget s t).atRoot then some (emit s "to_next_sibling_byte" skipAtRoot, d)
              else
-               let (r, s) := onTarget s t (fun z => z.toNextSiblingByte)
+               let (r, s) := onTarget s t (fun z => z.toNextSiblingByte) (fun z => z.toNextSiblingByte)
                some (emit s "to_next_sibling_byte" (showByteOpt r), d)
   | 12 => do let (t, d) ← d.mod 2
              if (getTarget s t).atRoot then some (emit s "to_prev_sibling_byte" skipAtRoot, d)
              else
-               let (r, s) := onTarget s t (fun z => z.toPrevSiblingByte)
+               let (r, s) := onTarget s t (fun z => z.toPrevSiblingByte) (fun z => z.toPrevSiblingByte)
                some (emit s "to_prev_sibling_byte" (showByteOpt r), d)
   | 13 => do let (t, d) ← d.mod 2
-             let (r, s) := onTarget s t (fun z => z.toNextStep)
+             let (r, s) := onTarget s t (fun z => z.toNextStep) (fun z => z.toNextStep)
              some (emit s "to_next_step" (showBool r), d)
   | 14 => do let (_t, d) ← d.mod 2
              -- `ZipperIteration` is read-only: the target byte is still consumed,
              -- but the operation always applies to the read zipper.
-             let (r, z) := s.rz.toNextVal
-             some (emit { s with rz := z } "to_next_val" (showBool r), d)
+             let (r, z) := s.read.step (fun z => z.toNextVal) (fun z => z.toNextVal)
+             some (emit { s with read := z } "to_next_val" (showBool r), d)
   | 15 => do let (_t, d) ← d.mod 2; let (k, d) ← d.mod 4
              -- `k = 0` is specified: `false`, focus untouched.  `kPathFrom` gives
              -- that with no special case, since it wants a location strictly after
              -- the focus and the only one at depth base+0 is the focus itself.
-             let (r, z) := s.rz.descendFirstKPath k
-             some (emit { s with rz := z } "descend_first_k_path" (showBool r), d)
+             let (r, z) := s.read.step (fun z => z.descendFirstKPath k) (fun z => z.descendFirstKPath k)
+             some (emit { s with read := z } "descend_first_k_path" (showBool r), d)
   | 16 => do let (_t, d) ← d.mod 2; let (k, d) ← d.mod 4
              -- `to_next_k_path` is only meaningful as the continuation of a
              -- `descend_first_k_path` iteration -- `k_path_internal` carries
@@ -318,31 +346,31 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
              -- debug assertions.  So the op is the whole walk, not one step.
              -- With `k = 0` the descent fails, so the walk is empty and the
              -- never-ending `to_next_k_path(0)` is not reached.
-             let (ps, z) := kWalk s.rz k
-             some (emit { s with rz := z } "k_path_walk"
+             let (ps, z) := s.read.step (fun z => kWalk z k) (fun z => z.kWalk k)
+             some (emit { s with read := z } "k_path_walk"
                (String.intercalate "," (ps.map hexPath)), d)
   | 17 => do let (_t, d) ← d.mod 2
              -- `ZipperIteration` is read-only: the target byte is still consumed,
              -- but the operation always applies to the read zipper.
-             let (r, z) := s.rz.descendLastPath
-             some (emit { s with rz := z } "descend_last_path" (showBool r), d)
+             let (r, z) := s.read.step (fun z => z.descendLastPath) (fun z => z.descendLastPath)
+             some (emit { s with read := z } "descend_last_path" (showBool r), d)
   | 18 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
-             let (n, s) := onTarget s t (fun z => z.moveToPath p)
+             let (n, s) := onTarget s t (fun z => z.moveToPath p) (fun z => z.moveToExistingPath p)
              some (emit s "move_to_path" (toString n), d)
   | 19 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
-             let (n, s) := onTarget s t (fun z => z.descendToExisting p)
+             let (n, s) := onTarget s t (fun z => z.descendToExisting p) (fun z => z.descendToExisting p)
              some (emit s "descend_to_existing" (toString n), d)
   | 20 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
-             let (n, s) := onTarget s t (fun z => z.descendToVal p)
+             let (n, s) := onTarget s t (fun z => z.descendToVal p) (fun z => z.descendToVal p)
              some (emit s "descend_to_val" (toString n), d)
   | 21 => do let (t, d) ← d.mod 2; let (b, d) ← d.pathByte
-             let (r, s) := onTarget s t (fun z => z.descendToExistingByte b)
+             let (r, s) := onTarget s t (fun z => z.descendToExistingByte b) (fun z => z.descendToExistingByte b)
              some (emit s "descend_to_existing_byte" (showBool r), d)
   | 22 => do let (t, d) ← d.mod 2; let (n, d) ← d.mod 8
-             let (r, s) := onTarget s t (fun z => z.descendUntilMaxBytes n)
+             let (r, s) := onTarget s t (fun z => z.descendUntilMaxBytes n) (fun z => z.descendUntilMaxBytes n)
              some (emit s "descend_until_max_bytes" (showBool r), d)
   | 23 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
-             let (r, s) := onTarget s t (fun z => z.descendToCheck p)
+             let (r, s) := onTarget s t (fun z => z.descendToCheck p) (fun z => z.tryDescendTo p)
              some (emit s "descend_to_check" (showBool r), d)
   | 24 => do let (t, d) ← d.mod 2; let (p, d) ← d.path
              let z := getTarget s t
@@ -353,8 +381,8 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
                let z := getTarget s t
                some (emit s "make_map_val_count" (toString (z.makeMap.valCount [])), d)
   | 26 => do let (t, d) ← d.mod 2
-             let z := getTarget s t
-             let result := match z.forkReadZipper with
+             let fork := if t == 0 then s.wz.forkReadZipper else s.read.fork
+             let result := match fork with
                | some fork => dumpAt fork.trie fork.root
                | none => "_:-"
              some (emit s "dump" result, d)
@@ -475,7 +503,7 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
              -- The blind-zipper addition: `descend_until` reporting the bytes it
              -- descended.  The observer's output is a blind zipper's only account
              -- of where it went, so it is compared byte for byte.
-             let (r, obs, s) := onTargetObs s t (fun z => z.descendUntilObserved)
+             let (r, obs, s) := onTargetObs s t (fun z => z.descendUntilObserved) (fun z => z.descendUntilObserved)
              some (emit s "descend_until_observed" (showBool r ++ ":" ++ hexPath obs), d)
   | 48 => do let (v, d) ← d.u8
              -- Writing through the reference `get_val_mut` hands back.  It must
@@ -507,9 +535,9 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
              -- ACT does not implement the trait, so the op is unavailable there.
              if s.act then some (emit s "to_next_get_val" skipAct, d) else
              do
-             let (moved, z) := s.rz.toNextVal
-             let v := if moved then z.val else none
-             some (emit { s with rz := z } "to_next_get_val"
+             let (moved, z) := s.read.step (fun z => z.toNextVal) (fun z => z.toNextVal)
+             let v := if moved then z.val.val else none
+             some (emit { s with read := z } "to_next_get_val"
                (showBool moved ++ ":" ++ showVal v ++ ":1"), d)
   | 53 => do let (n, d) ← d.mod 4; let (m, d) ← d.pathN n; let (ru, d) ← d.bool
              if s.act then some (emit s "graft_masked_branches" skipAct, d) else
@@ -542,14 +570,14 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
              let (removed, z) := s.wz.removeSubtrie pr
              some (emit { s with wz := z } "remove_subtrie" (showBool removed), d)
   | 57 => do let (_, d) ← d.mod 2
-             let (r, z) := s.rz.descendLastVal
-             some (emit { s with rz := z } "descend_last_val" (showBool r), d)
+             let (r, z) := s.read.step (fun z => z.descendLastVal) (fun z => z.descendLastVal)
+             some (emit { s with read := z } "descend_last_val" (showBool r), d)
   | 58 => do let (t, d) ← d.mod 2
-             let (r, s) := onTarget s t (fun z => z.toPrevStep)
+             let (r, s) := onTarget s t (fun z => z.toPrevStep) (fun z => z.toPrevStep)
              some (emit s "to_prev_step" (showBool r), d)
   | 59 => do let (_, d) ← d.mod 2
-             let (r, z) := s.rz.toPrevVal
-             some (emit { s with rz := z } "to_prev_val" (showBool r), d)
+             let (r, z) := s.read.step (fun z => z.toPrevVal) (fun z => z.toPrevVal)
+             some (emit { s with read := z } "to_prev_val" (showBool r), d)
   | 60 => do let (p, d) ← d.path
              let (v, d) ← d.u8
              let (old, z) := s.wz.setValAt p (UInt64.ofNat v.toNat)
@@ -579,6 +607,11 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
                | 3 => s.wz.divergence s.rz s.wz 1
                | _ => s.wz.branches s.wz 1
              some (emit { s with wz := z } name "-", d)
+  | 75 => do let (p, d) ← d.path
+             some (emit s "read_root_exists" (showBool (s.read.rootExists p)), d)
+  | 76 => do let (i, d) ← d.mod 8
+             let (b, z) := s.read.step (fun z => z.descendIndexedByte i) (fun z => z.descendIndexedByte i)
+             some (emit { s with read := z } "descend_to_byte_unchecked" (showByteOpt b), d)
   | _ => some (emit s "nop" "-", d)
 
 /-- Run operations until the input is exhausted or `fuel` runs out. -/
@@ -592,37 +625,36 @@ def loop : Nat → St → Dec → St
 /-! ## Header -/
 
 /-- Decode `n` seed entries and insert them into `t`. -/
-def seed (t : PathMap V) (d : Dec) : Nat → Option (PathMap V × Dec)
+abbrev ClosedMap := { t : PathMap V // t.PrefixClosed }
+
+def seed (t : ClosedMap) (d : Dec) : Nat → Option (ClosedMap × Dec)
   | 0 => some (t, d)
   | n + 1 => do
       let (p, d) ← d.path
       let (v, d) ← d.u8
-      seed (t.setVal p (UInt64.ofNat v.toNat)).2 d n
+      seed ⟨(t.val.setVal p (UInt64.ofNat v.toNat)).2, PathMap.mk'_prefixClosed _ _⟩ d n
 
-/-- Decode the header: two seeded maps and the two zipper roots. -/
-def header (d : Dec) (act : Bool) : Option (St × Dec) := do
+/-- Decode the header: two seeded maps and two existing zipper roots. -/
+def header (d : Dec) (act grounded : Bool) : Option (St × Dec) := do
   let (n0, d) ← d.mod 8
-  let (m0, d) ← seed PathMap.empty d n0
+  let (m0, d) ← seed ⟨PathMap.empty, PathMap.empty_prefixClosed⟩ d n0
   let (n1, d) ← d.mod 8
-  let (m1, d) ← seed PathMap.empty d n1
+  let (m1, d) ← seed ⟨PathMap.empty, PathMap.empty_prefixClosed⟩ d n1
   let (r0, d) ← d.path 4
   let (r1, d) ← d.path 4
-  -- Both zipper roots are created if absent.  A zipper whose *root* does not
-  -- exist can escape it — `to_next_sibling_byte` and `to_next_step` fall back on
-  -- the parent's child mask and walk out of the granted subtrie (confirmed in
-  -- pathmap 0.3.1, see `Zip.toNextSiblingByte`).  Making the roots exist keeps
-  -- that one bug from contaminating every other comparison.
-  let m0 := if r0.isEmpty then m0 else m0.addPath r0
-  let m1 := if r1.isEmpty then m1 else m1.addPath r1
+  let m0 := if r0.isEmpty then m0.val else m0.val.addPath r0
+  let m1 : ClosedMap := if r1.isEmpty then m1 else ⟨m1.val.addPath r1, PathMap.mk'_prefixClosed _ _⟩
+  let rz : Zip V := { trie := m1.val, root := r1, path := [] }
+  let read ← if grounded then (Zip.Grounded.openAt rz m1.property).map ReadCursor.grounded
+             else some (ReadCursor.floating rz)
   some ({ wz := { trie := m0, root := r0, path := [] }
-          rz := { trie := m1, root := r1, path := [] }
-          out := [], step := 0, act := act }, d)
+          read, out := [], step := 0, act := act }, d)
 
 /-! ## Entry point -/
 
 /-- Decode and run a fuzzer input, returning the trace lines. -/
-def run (bytes : ByteArray) (maxSteps : Nat := 256) (act : Bool := false) : List String :=
-  match Dec.init bytes >>= (fun d => header d act) with
+def run (bytes : ByteArray) (maxSteps : Nat := 256) (act : Bool := false) (grounded : Bool := true) : List String :=
+  match Dec.init bytes >>= (fun d => header d act grounded) with
   | none => ["EMPTY"]
   | some (s0, d) =>
       let s := loop maxSteps s0 d

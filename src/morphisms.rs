@@ -422,13 +422,13 @@ impl<V: 'static + Clone + Send + Sync + Unpin, A: Allocator + 'static> Catamorph
     fn into_cata_side_effect_fallible<W, Err, AlgF>(self, alg_f: AlgF) -> Result<W, Err>
         where AlgF: FnMut(&ByteMask, &mut [W], Option<&V>, &[u8]) -> Result<W, Err>
     {
-        let rz = self.into_read_zipper(&[]);
+        let rz = self.into_read_zipper_at_root();
         rz.into_cata_side_effect_fallible(alg_f)
     }
     fn into_cata_jumping_side_effect_fallible<W, Err, AlgF>(self, alg_f: AlgF) -> Result<W, Err>
         where AlgF: FnMut(&ByteMask, &mut [W], usize, Option<&V>, &[u8]) -> Result<W, Err>
     {
-        let rz = self.into_read_zipper(&[]);
+        let rz = self.into_read_zipper_at_root();
         rz.into_cata_jumping_side_effect_fallible(alg_f)
     }
     fn into_cata_cached_fallible<W, E, AlgF>(self, alg_f: AlgF) -> Result<W, E>
@@ -436,7 +436,7 @@ impl<V: 'static + Clone + Send + Sync + Unpin, A: Allocator + 'static> Catamorph
             W: Clone,
             AlgF: Fn(&ByteMask, &mut [W], Option<&V>) -> Result<W, E>
     {
-        let rz = self.into_read_zipper(&[]);
+        let rz = self.into_read_zipper_at_root();
         rz.into_cata_cached_fallible(alg_f)
     }
     fn into_cata_jumping_cached_fallible<W, E, AlgF>(self, alg_f: AlgF) -> Result<W, E>
@@ -444,7 +444,7 @@ impl<V: 'static + Clone + Send + Sync + Unpin, A: Allocator + 'static> Catamorph
             W: Clone,
             AlgF: Fn(&ByteMask, &mut [W], Option<&V>, &[u8]) -> Result<W, E>
     {
-        let rz = self.into_read_zipper(&[]);
+        let rz = self.into_read_zipper_at_root();
         rz.into_cata_jumping_cached_fallible(alg_f)
     }
 }
@@ -1823,13 +1823,13 @@ mod tests {
                 // println!("collapse: {path:?}");
                 match *v {
                     1 => assert_eq!(path, &[97, 98]),
-                    0 => assert_eq!(path, &[]),
+                    0 => assert!(path.is_empty()),
                     _ => unreachable!(),
                 }
             },
             |_mask, _, path| {
                 // println!("alg: {path:?}");
-                assert_eq!(path, &[]);
+                assert!(path.is_empty());
             },
             |sub_path, _, path| {
                 // println!("jump: over {sub_path:?} to {path:?}");
@@ -2260,10 +2260,10 @@ mod tests {
         let mut src = PathMap::<u64>::new();
         src.set_val_at(&[1u8], 7);
         src.set_val_at(&[2u8, 3], 8);
-        let leaf = src.read_zipper_at_path(&[1u8]);
+        let leaf = src.read_zipper_at_path(&[1u8]).unwrap();
         assert!(leaf.path_exists());
-        let missing = src.read_zipper_at_path(&[9u8]);
-        let subtrie = src.read_zipper_at_path(&[2u8]);
+        let missing = src.read_zipper().trie_ref_at_path([9]);
+        let subtrie = src.read_zipper_at_path(&[2u8]).unwrap();
         let map: PathMap<u64> = PathMap::new_from_ana(true, |top, val, builder, _path| {
             if top {
                 *val = Some(1);

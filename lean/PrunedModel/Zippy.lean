@@ -253,18 +253,8 @@ theorem mem_keys {k : Path} {s : Space} : k ∈ s.keys ↔ k ∈ s := by
   · intro h; exact lookup_isSome_of_mem_keys h
   · intro h; exact mem_keys_of_lookup_isSome h
 
-theorem mem_ofList (b : UInt8) (bs : List UInt8) : b ∈ ByteMask.ofList bs ↔ b ∈ bs := by
-  rw [ByteMask.ofList, List.mem_filterMap]
-  constructor
-  · rintro ⟨i, _, hi⟩
-    simp only at hi
-    split at hi
-    · next hc => cases hi; exact List.contains_iff_mem.mp hc
-    · cases hi
-  · intro hb
-    refine ⟨b.toNat, List.mem_range.mpr (UInt8.toNat_lt b), ?_⟩
-    simp only
-    rw [if_pos (by rw [UInt8.ofNat_toNat]; exact List.contains_iff_mem.mpr hb), UInt8.ofNat_toNat]
+theorem mem_ofList (b : UInt8) (bs : List UInt8) : b ∈ ByteMask.ofList bs ↔ b ∈ bs :=
+  PathMapModel.ByteMask.mem_ofList b bs
 
 /-- `child_mask` at the root: the first bytes of the paths. -/
 theorem mem_childMask {b : UInt8} {s : Space} : b ∈ (wz s).childMask ↔ ∃ r, b :: r ∈ s := by

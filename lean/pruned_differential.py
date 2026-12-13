@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import re
 
 import differential as D
-from input_format import pruned_input_header, pruned_versioned_input
+from input_format import PRUNED_NOPS, pruned_input_header, pruned_versioned_input
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,7 +41,8 @@ D.ORACLE = os.path.join(ROOT, "lean", ".lake", "build", "bin", "pruned-oracle")
 # This harness has its own wire header (PRUNED_MAGIC + its selector count), so
 # generated inputs carry it and saved failures are rewritten into it, never
 # into the main harness's.  `differential.py` looks both names up at call time.
-D.input_header = lambda *_args, **_kw: pruned_input_header()
+D.NOPS = PRUNED_NOPS
+D.input_header = pruned_input_header
 D.versioned_input = pruned_versioned_input
 # PRUNED_TRACE overrides the search, for builds that live in another target dir.
 D.TRACE_CANDIDATES = [os.environ.get("PRUNED_TRACE", "")] + [
@@ -157,8 +158,6 @@ D.divergence_shape = divergence_shape
 # `differential.classify`.  Each entry must name the operation *and* the
 # finding, so that reading a `known` line tells you what was already decided.
 D.KNOWN = [
-    (["ESCAPED-ROOT"],
-     "a zipper left its own root: root_prefix_path() changed [root_escape]"),
     # The trie-dump form, tested before the fingerprint form: a line that is
     # only a dump has no fingerprint to read.
     (["DANGLING-DUMP"],
@@ -187,6 +186,6 @@ D.KNOWN = [
 ]
 
 if __name__ == "__main__":
-    if "--act" in sys.argv:
-        sys.exit("--act is meaningless here: there is one read source")
+    if any(mode in sys.argv for mode in ("--act", "--floating")):
+        sys.exit("the pruned harness uses a grounded PathMap read source")
     D.main()

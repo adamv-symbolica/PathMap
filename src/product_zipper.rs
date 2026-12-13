@@ -136,7 +136,7 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
     /// `product_zipper_test4` for more discussion.
     #[inline]
     fn ensure_descend_next_factor(&mut self) {
-        if self.factor_paths.len() < self.secondaries.len() && self.z.child_count() == 0 && self.z.path_exists() {
+        if self.factor_paths.len() < self.secondaries.len() && self.z.child_count() == 0 {
 
             //We don't want to push the same factor on the stack twice
             if let Some(factor_path_len) = self.factor_paths.last() {
@@ -178,6 +178,25 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
         debug_assert!(self.focus_factor() == self.factor_count() - 1);
         self.z.val_count()
     }
+    #[inline]
+    fn try_descend_to<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
+        let k = k.as_ref();
+        if !self.has_next_factor() {
+            // At the last factor a native exact seek can commit or roll back
+            // without crossing any factor boundary.
+            return self.z.try_descend_to(k);
+        }
+        if k.is_empty() {
+            return self.path_exists();
+        }
+        let descended = self.descend_to_existing(k);
+        if descended == k.len() {
+            true
+        } else {
+            self.ascend(descended);
+            false
+        }
+    }
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, k: K) -> usize {
         let k = k.as_ref();
         let mut descended = 0;
@@ -199,47 +218,27 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
         }
         descended
     }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
-        let k = k.as_ref();
-        let descended = self.descend_to_existing(k);
-        if descended != k.len() {
-            self.z.descend_to(&k[descended..]);
-        }
-    }
-    fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
-        let k = k.as_ref();
-        let descended = self.descend_to_existing(k);
-        if descended != k.len() {
-            self.z.descend_to(&k[descended..]);
-            return false
-        }
-        true
-    }
     #[inline]
-    fn descend_to_byte(&mut self, k: u8) {
-        self.z.descend_to_byte(k);
-        if self.z.child_count() == 0 {
-            if self.has_next_factor() {
-                if self.z.path_exists() {
-                    debug_assert!(self.factor_paths.last().map(|l| *l).unwrap_or(0) < self.depth());
-                    self.enroll_next_factor();
-                    if self.z.node_key().len() > 0 {
-                        self.z.regularize();
-                    }
-                }
+    unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
+        // SAFETY: The product exposes the core's child mask.
+        unsafe { self.z.descend_to_byte_unchecked(k) };
+        if self.has_next_factor() && self.z.child_count() == 0 {
+            debug_assert!(self.factor_paths.last().map(|l| *l).unwrap_or(0) < self.depth());
+            self.enroll_next_factor();
+            if !self.z.node_key().is_empty() {
+                self.z.regularize();
             }
         }
     }
+
     #[inline]
     fn descend_to_existing_byte(&mut self, k: u8) -> bool {
         let descended = self.z.descend_to_existing_byte(k);
-        if descended && self.z.child_count() == 0 {
-            if self.has_next_factor() {
-                debug_assert!(self.factor_paths.last().map(|l| *l).unwrap_or(0) < self.depth());
-                self.enroll_next_factor();
-                if self.z.node_key().len() > 0 {
-                    self.z.regularize();
-                }
+        if descended && self.has_next_factor() && self.z.child_count() == 0 {
+            debug_assert!(self.factor_paths.last().map(|l| *l).unwrap_or(0) < self.depth());
+            self.enroll_next_factor();
+            if !self.z.node_key().is_empty() {
+                self.z.regularize();
             }
         }
         descended
@@ -310,6 +309,7 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
         ascended
     }
 }
+
 
 impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> ZipperPath for ProductZipper<'_, 'trie, V, A> {
     #[inline]
@@ -415,6 +415,8 @@ pub struct ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
         V: Clone + Send + Sync,
 {
     factor_paths: Vec<usize>,
+    path: Vec<u8>,
+    root_len: usize,
     primary: PrimaryZ,
     secondary: Vec<SecondaryZ>,
     _marker: core::marker::PhantomData<&'trie V>
@@ -430,15 +432,19 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
     pub fn new<ZipperList>(primary: PrimaryZ, other_zippers: ZipperList) -> Self
         where
             ZipperList: IntoIterator<Item=SecondaryZ>,
-            PrimaryZ: ZipperValues<V>,
+            PrimaryZ: ZipperAbsolutePath + ZipperValues<V>,
             SecondaryZ: ZipperValues<V>,
     {
-        Self {
+        let mut zipper = Self {
             factor_paths: Vec::new(),
+            path: primary.origin_path().to_vec(),
+            root_len: primary.root_prefix_path().len(),
             primary,
             secondary: other_zippers.into_iter().collect(),
             _marker: core::marker::PhantomData,
-        }
+        };
+        zipper.enter_factors();
+        zipper
     }
 
     /// Actual focus factor calculation.
@@ -473,16 +479,11 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
         exited
     }
 
-    /// Enter factors at current location if we're on the end of the factor's path
-    fn enter_factors(&mut self) -> bool {
-        let len = self.depth();
-        // enter the next factor if we can
-        let mut entered = false;
-        if self.factor_paths.len() < self.secondary.len() && self.is_path_end() {
-            self.factor_paths.push(len);
-            entered = true;
+    // Leave the next factor active whenever a caller can observe a stitch point.
+    fn enter_factors(&mut self) {
+        while self.factor_paths.len() < self.secondary.len() && self.is_path_end() {
+            self.factor_paths.push(self.depth());
         }
-        entered
     }
 
     /// A combination between `ascend_until` and `ascend_until_branch`.
@@ -491,30 +492,33 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
         let mut plen = self.depth();
         let mut ascended = 0;
         loop {
+            if plen == 0 {
+                return ascended;
+            }
             while self.factor_paths.last() == Some(&plen) {
                 self.factor_paths.pop();
             }
             if let Some(idx) = self.factor_idx(false) {
                 let zipper = &mut self.secondary[idx];
-                //The inner zipper reports how far it moved, so the primary can be brought along
-                //without measuring its path before and after
                 let delta = if allow_stop_on_val {
                     zipper.ascend_until()
                 } else {
                     zipper.ascend_until_branch()
                 };
                 plen -= delta;
-                self.primary.ascend(delta);
+                self.path.truncate(self.path.len() - delta);
                 ascended += delta;
                 if delta > 0 && (self.child_count() != 1 || (allow_stop_on_val && self.is_val())) {
                     return ascended;
                 }
             } else {
-                return ascended + if allow_stop_on_val {
+                let delta = if allow_stop_on_val {
                     self.primary.ascend_until()
                 } else {
                     self.primary.ascend_until_branch()
                 };
+                self.path.truncate(self.path.len() - delta);
+                return ascended + delta;
             }
         }
     }
@@ -531,10 +535,11 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
         } else {
             child_mask.prev_bit(byte)
         }) else {
-            self.descend_to_byte(byte);
+            self.descend_to_existing_byte(byte);
             return None;
         };
-        self.descend_to_byte(sibling_byte);
+        // SAFETY: The sibling came from the current focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(sibling_byte) };
         Some(sibling_byte)
     }
 }
@@ -546,8 +551,8 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperAbsolutePath
         PrimaryZ: ZipperAbsolutePath,
         SecondaryZ: ZipperMoving + ZipperPath,
 {
-    fn origin_path(&self) -> &[u8] { self.primary.origin_path() }
-    fn root_prefix_path(&self) -> &[u8] { self.primary.root_prefix_path() }
+    fn origin_path(&self) -> &[u8] { &self.path }
+    fn root_prefix_path(&self) -> &[u8] { &self.path[..self.root_len] }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V> ZipperConcrete
@@ -580,9 +585,18 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperPathBuffer
         PrimaryZ: ZipperMoving + ZipperPath + ZipperPathBuffer,
         SecondaryZ: ZipperMoving + ZipperPath + ZipperPathBuffer,
 {
-    unsafe fn origin_path_assert_len(&self, len: usize) -> &[u8] { unsafe{ self.primary.origin_path_assert_len(len) } }
-    fn prepare_buffers(&mut self) { self.primary.prepare_buffers() }
-    fn reserve_buffers(&mut self, path_len: usize, stack_depth: usize) { self.primary.reserve_buffers(path_len, stack_depth) }
+    unsafe fn origin_path_assert_len(&self, len: usize) -> &[u8] {
+        assert!(len <= self.path.capacity());
+        // SAFETY: The caller guarantees the requested bytes were initialized.
+        unsafe { core::slice::from_raw_parts(self.path.as_ptr(), len) }
+    }
+    fn prepare_buffers(&mut self) {
+        self.primary.prepare_buffers();
+    }
+    fn reserve_buffers(&mut self, path_len: usize, stack_depth: usize) {
+        self.path.reserve(path_len.saturating_sub(self.path.len()));
+        self.primary.reserve_buffers(0, stack_depth);
+    }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V> ZipperValues<V>
@@ -706,11 +720,11 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
 {
     #[inline]
     fn depth(&self) -> usize {
-        self.primary.depth()
+        self.path.len() - self.root_len
     }
     #[inline]
     fn focus_byte(&self) -> Option<u8> {
-        self.primary.focus_byte()
+        self.path.last().copied()
     }
     fn reset(&mut self) {
         self.factor_paths.clear();
@@ -718,6 +732,8 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
             secondary.reset();
         }
         self.primary.reset();
+        self.path.truncate(self.root_len);
+        self.enter_factors();
     }
     #[inline]
     fn val_count(&self) -> usize {
@@ -726,45 +742,27 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
         let mut path = path.as_ref();
         let mut descended = 0;
-        'descend: while !path.is_empty() {
-            self.enter_factors();
-            let good;
-            if let Some(idx) = self.factor_idx(false) {
-                good = self.secondary[idx].descend_to_existing(path);
-                self.primary.descend_to(&path[..good]);
+        while !path.is_empty() {
+            let good = if let Some(idx) = self.factor_idx(false) {
+                self.secondary[idx].descend_to_existing(path)
             } else {
-                good = self.primary.descend_to_existing(path);
+                self.primary.descend_to_existing(path)
             };
             if good == 0 {
-                break 'descend;
+                break;
             }
+            self.path.extend_from_slice(&path[..good]);
             descended += good;
             path = &path[good..];
+            self.enter_factors();
         }
-        self.enter_factors();
         descended
-    }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
-        let path = path.as_ref();
-        let good = self.descend_to_existing(path);
-        if good == path.len() {
-            return
-        }
-        let rest = &path[good..];
-        if let Some(idx) = self.factor_idx(false) {
-            self.secondary[idx].descend_to(rest);
-        }
-
-        self.primary.descend_to(rest);
-    }
-    #[inline]
-    fn descend_to_byte(&mut self, k: u8) {
-        self.descend_to([k])
     }
     fn descend_indexed_byte(&mut self, child_idx: usize) -> Option<u8> {
         let mask = self.child_mask();
         let byte = mask.indexed_bit::<true>(child_idx)?;
-        self.descend_to_byte(byte);
+        // SAFETY: The byte was selected from this focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(byte) };
         Some(byte)
     }
     #[inline]
@@ -773,17 +771,17 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
     }
     fn descend_until_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
         let mut moved = false;
-        self.enter_factors();
         while self.child_count() == 1 {
-            moved |= if let Some(idx) = self.factor_idx(false) {
-                //The primary carries the whole product path, so it has to follow whatever the
-                //secondary descends.  Mirroring the movement keeps it in step without buffering
-                //the bytes.
+            let advanced = if let Some(idx) = self.factor_idx(false) {
                 let zipper = &mut self.secondary[idx];
-                zipper.descend_until_observed(&mut (MirrorPathObserver(&mut self.primary), &mut *obs))
+                zipper.descend_until_observed(&mut (&mut self.path, &mut *obs))
             } else {
-                self.primary.descend_until_observed(&mut *obs)
+                self.primary.descend_until_observed(&mut (&mut self.path, &mut *obs))
             };
+            if !advanced {
+                break;
+            }
+            moved = true;
             self.enter_factors();
             if self.is_val() {
                 break
@@ -800,17 +798,20 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
         self.to_sibling_byte(false)
     }
     fn ascend(&mut self, steps: usize) -> usize {
-        let mut remaining = steps;
+        let mut remaining = steps.min(self.depth());
+        let steps = remaining;
         while remaining > 0 {
             self.exit_factors();
             if let Some(idx) = self.factor_idx(false) {
                 let len = self.depth() - self.factor_paths[idx];
                 let delta = len.min(remaining);
                 self.secondary[idx].ascend(delta);
-                self.primary.ascend(delta);
+                self.path.truncate(self.path.len() - delta);
                 remaining -= delta;
             } else {
-                return (steps - remaining) + self.primary.ascend(remaining);
+                let ascended = self.primary.ascend(remaining);
+                self.path.truncate(self.path.len() - ascended);
+                return (steps - remaining) + ascended;
             }
         }
         steps
@@ -827,6 +828,32 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
     fn ascend_until_branch(&mut self) -> usize {
         self.ascend_cond(false)
     }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
+        let descended = if let Some(idx) = self.factor_idx(false) {
+            self.secondary[idx].descend_to_existing_byte(k)
+        } else {
+            self.primary.descend_to_existing_byte(k)
+        };
+        if descended {
+            self.path.push(k);
+            self.enter_factors();
+        }
+        descended
+    }
+
+    #[inline]
+    unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
+        // SAFETY: The active factor supplied this focus's child mask.
+        unsafe {
+            if let Some(idx) = self.factor_idx(false) {
+                self.secondary[idx].descend_to_byte_unchecked(k);
+            } else {
+                self.primary.descend_to_byte_unchecked(k);
+            }
+        }
+        self.path.push(k);
+        self.enter_factors();
+    }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V> ZipperPath for ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
@@ -837,7 +864,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperPath for ProductZipperG<'trie, Primar
 {
     #[inline]
     fn path(&self) -> &[u8] {
-        self.primary.path()
+        &self.path[self.root_len..]
     }
 }
 
@@ -867,15 +894,14 @@ pub trait ZipperProduct : ZipperMoving + Zipper + ZipperAbsolutePath + ZipperIte
     /// `zipper.focus_factor() < zipper.factor_count()`.
     fn focus_factor(&self) -> usize;
 
-    /// Returns a slice of the path indices that represent the end-points of the portion of the path from each
-    /// factor
+    /// Returns the offsets in [path](ZipperPath::path) where the entered secondary factors start.
     ///
-    /// The returned slice will have a length of [`focus_factor`](ZipperProduct::focus_factor), so the factor
-    /// containing the current focus has will not be included.
+    /// At a stitch point a following factor may start at the current depth, while
+    /// [`focus_factor`](ZipperProduct::focus_factor) still identifies the factor supplying the value.
+    /// Multiple zero-length factors can share an offset.
     ///
-    /// Indices will be offsets into the buffer returned by [path](ZipperPath::path).  To get an offset into
-    /// [origin_path](ZipperAbsolutePath::origin_path), add the length of the prefix path from
-    /// [root_prefix_path](ZipperAbsolutePath::root_prefix_path).
+    /// Add the length of [`root_prefix_path`](ZipperAbsolutePath::root_prefix_path)
+    /// to convert these to offsets in [`origin_path`](ZipperAbsolutePath::origin_path).
     fn path_indices(&self) -> &[usize];
 }
 
@@ -902,8 +928,8 @@ impl<'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ZipperProduct for Prod
 }
 
 impl <'trie, PZ, SZ, V: crate::TrieValue> ZipperProduct for ProductZipperG<'trie, PZ, SZ, V> where
-    PZ : ZipperMoving + Zipper + ZipperAbsolutePath + ZipperIteration,
-    SZ : ZipperMoving + Zipper + ZipperAbsolutePath + ZipperIteration {
+    PZ : Zipper + ZipperAbsolutePath + ZipperIteration,
+    SZ : Zipper + ZipperAbsolutePath + ZipperIteration {
     fn focus_factor(&self) -> usize {
         self.factor_idx(true).map_or(0, |x| x + 1)
     }
@@ -941,6 +967,7 @@ impl <Z : ZipperMoving + Zipper + ZipperAbsolutePath + ZipperIteration> ZipperPr
 impl <Z : Zipper> Zipper for OneFactor<Z> { zipper_impl_lens!(Zipper self => self.z); }
 impl <Z : ZipperAbsolutePath> ZipperAbsolutePath for OneFactor<Z> { zipper_impl_lens!(ZipperAbsolutePath self => self.z); }
 impl <Z : ZipperMoving> ZipperMoving for OneFactor<Z> { zipper_impl_lens!(ZipperMoving self => self.z); }
+impl <Z : ZipperFloating> ZipperFloating for OneFactor<Z> { zipper_impl_lens!(ZipperFloating self => self.z); }
 impl <Z : ZipperMoving + ZipperPath> ZipperPath for OneFactor<Z> { zipper_impl_lens!(ZipperPath self => self.z); }
 impl <Z : ZipperIteration> ZipperIteration for OneFactor<Z> { zipper_impl_lens!(ZipperIteration self => self.z); }
 impl <V, Z : ZipperValues<V>> ZipperValues<V> for OneFactor<Z> { zipper_impl_lens!(ZipperValues self => self.z); }
@@ -965,6 +992,30 @@ mod tests {
     use crate::PathMap;
     use crate::morphisms::Catamorphism;
 
+    #[test]
+    fn generic_product_stitches_empty_keys_before_observation() {
+        let empty_key = PathMap::single(b"", ());
+        let suffix = PathMap::single(b"xy", ());
+        let mut product = ProductZipperG::new(
+            empty_key.read_zipper(), [empty_key.read_zipper(), suffix.read_zipper()],
+        );
+
+        for _ in 0..2 {
+            assert_eq!(product.child_mask().iter().collect::<Vec<_>>(), [b'x']);
+            assert_eq!(product.path_indices(), &[0, 0]);
+            assert!(!product.try_descend_to(b"xz"));
+            assert!(!product.descend_to_existing_byte(b'z'));
+            assert!(product.at_root());
+            assert_eq!(product.path_indices(), &[0, 0]);
+            assert_eq!(product.child_count(), 1);
+            assert!(product.to_next_val());
+            assert_eq!(product.path(), b"xy");
+            assert!(!product.to_next_val());
+            assert_eq!(product.child_count(), 1);
+            product.reset();
+        }
+    }
+
     macro_rules! impl_product_zipper_tests {
         ($mod:ident, $ProductZipper:ident, $convert:ident) => {
             impl_product_zipper_tests!($mod, $ProductZipper, $convert, read_zipper);
@@ -981,14 +1032,20 @@ mod tests {
         $convert!(secondary);
         let mut pz = $ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
 
-        pz.descend_to(b"x");
-        assert!(!pz.path_exists());
-        assert_eq!(pz.child_count(), 0);
-        assert_eq!(pz.descend_first_byte(), None);
-        assert_eq!(pz.path(), b"x");
-        assert!(!pz.path_exists());
+        assert!(!pz.try_descend_to(b"x"));
+        assert!(pz.at_root());
+        assert_eq!(pz.child_count(), 1);
         assert_eq!(pz.focus_factor(), 0);
         assert!(pz.path_indices().is_empty());
+
+        assert!(!pz.try_descend_to(b"ax"));
+        assert!(pz.at_root());
+        assert_eq!(pz.child_mask().iter().collect::<Vec<_>>(), [b'a']);
+        assert_eq!(pz.focus_factor(), 0);
+        assert!(pz.path_indices().is_empty());
+        assert!(pz.try_descend_to(b"ab"));
+        assert_eq!(pz.path(), b"ab");
+        assert!(pz.is_val());
     }
 
     /// k-path walks stay within the requested depth, including with a primary rooted at a
@@ -1000,9 +1057,10 @@ mod tests {
         let b = a.clone();
         $convert!(a);
         $convert!(b);
-        for root in [&[0xaau8, 0x77][..], &[0xe7u8][..], &[][..]] {
+        assert!(a.read_zipper_at_path(&[0xaa, 0x77]).is_none());
+        for root in [&[0xe7u8][..], &[][..]] {
             for k in 1..4 {
-                let mut z = $ProductZipper::new(a.read_zipper_at_path(root), [b.read_zipper()]);
+                let mut z = $ProductZipper::new(a.read_zipper_at_path(root).unwrap(), [b.read_zipper()]);
                 let mut paths = vec![];
                 if z.descend_first_k_path(k) {
                     paths.push(z.path().to_vec());
@@ -1010,9 +1068,6 @@ mod tests {
                 }
                 assert_eq!(z.path(), &[] as &[u8], "{root:?} k={k}");
                 assert!(paths.iter().all(|p| p.len() == k), "{root:?} k={k}: {paths:?}");
-                if root == &[0xaau8, 0x77][..] {
-                    assert!(paths.is_empty(), "a missing primary has no paths: {paths:?}");
-                }
             }
         }
     }
@@ -1037,13 +1092,13 @@ mod tests {
 
             //Descend into the secondary factor with `descend_until`
             let mut pz = $ProductZipper::new(l.read_zipper(), [r.read_zipper()]);
-            pz.descend_to(b"X");
+            pz.try_descend_to(b"X");
             let moved = pz.descend_until();
 
             //An independent zipper walked to the same place with `descend_to`
             let mut expected = $ProductZipper::new(l.read_zipper(), [r.read_zipper()]);
-            expected.descend_to(b"X");
-            expected.descend_to(&secondary_path);
+            expected.try_descend_to(b"X");
+            expected.try_descend_to(&secondary_path);
 
             assert_eq!(moved, true, "len={secondary_len}: should have descended");
             assert_eq!(pz.path(), expected.path(), "len={secondary_len}: path mismatch");
@@ -1066,7 +1121,7 @@ mod tests {
             $convert!(r);
 
             let mut pz = $ProductZipper::new(l.read_zipper(), [r.read_zipper()]);
-            pz.descend_to(b"X");
+            pz.try_descend_to(b"X");
             let before = pz.path().to_vec();
 
             let mut observed = Vec::new();
@@ -1101,7 +1156,7 @@ mod tests {
         full.extend_from_slice(&tail);
 
         let mut expected = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
-        expected.descend_to(&full);
+        expected.try_descend_to(&full);
 
         assert_eq!(pz.path(), expected.path(), "path mismatch after crossing factors");
         assert_eq!(pz.path_exists(), expected.path_exists());
@@ -1120,7 +1175,7 @@ mod tests {
         $convert!(*map2);
 
         let rz = map.$read_zipper_u64();
-        let mut pz = $ProductZipper::new(rz, [map2.$read_zipper_u64()]);
+        let mut pz = Floating::new($ProductZipper::new(rz, [map2.$read_zipper_u64()]));
 
         //Descend within the first factor
         pz.descend_to(b"AA");
@@ -1325,7 +1380,7 @@ mod tests {
         $convert!(e);
         let mut p = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
 
-        p.descend_to("abcdefghijklmnopqrstuvwxyzbow");
+        p.try_descend_to("abcdefghijklmnopqrstuvwxyzbow");
         assert!(p.is_val());
         assert_eq!(p.child_count(), 2);
         assert_eq!(p.child_mask(), ByteMask::from_iter([b'p', b'f']));
@@ -1351,7 +1406,7 @@ mod tests {
 
         {
             let mut p = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
-            p.descend_to("abcdefghijklmnopqrstuvwxyzbowfo");
+            p.try_descend_to("abcdefghijklmnopqrstuvwxyzbowfo");
             assert!(p.path_exists());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowfo");
             assert!(p.descend_first_byte().is_some());
@@ -1359,28 +1414,28 @@ mod tests {
         }
         {
             let mut p = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
-            p.descend_to("abcdefghijklmnopqrstuvwxyzbowf");
+            p.try_descend_to("abcdefghijklmnopqrstuvwxyzbowf");
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowf");
             assert!(p.is_val());
-            p.descend_to("oo");
+            p.try_descend_to("oo");
             assert!(p.path_exists());
             assert!(p.is_val());
         }
         {
             let mut p = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
-            p.descend_to("abcdefghijklmnopqrstuvwxyzbowfo");
+            p.try_descend_to("abcdefghijklmnopqrstuvwxyzbowfo");
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowfo");
             assert!(p.ascend_byte());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowf");
             assert!(p.ascend_byte());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbow");
-            p.descend_to_byte(b'p');
+            p.descend_to_existing_byte(b'p');
             assert!(p.path_exists());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowp");
-            p.descend_to_byte(b'h');
+            p.descend_to_existing_byte(b'h');
             assert!(p.path_exists());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowph");
-            p.descend_to_byte(b'o');
+            p.descend_to_existing_byte(b'o');
             assert!(p.path_exists());
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbowpho");
             assert!(p.is_val());
@@ -1388,7 +1443,7 @@ mod tests {
             assert_eq!(p.path(), b"abcdefghijklmnopqrstuvwxyzbow");
             assert_eq!(p.ascend(3), 3);
             assert_eq!(vec![b'A', b'a', b'b'], p.child_mask().iter().collect::<Vec<_>>());
-            p.descend_to("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+            p.try_descend_to("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
             assert!(p.path_exists());
             assert_eq!(vec![b'f', b'p'], p.child_mask().iter().collect::<Vec<_>>())
         }
@@ -1408,10 +1463,9 @@ mod tests {
 
         {
             let mut p = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
-            p.descend_to("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-            assert!(!p.path_exists());
-            // println!("p {}", std::str::from_utf8(p.path()).unwrap());
-            assert!(p.ascend(27) < 27);
+            assert!(!p.try_descend_to("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+            assert!(p.at_root());
+            assert_eq!(p.ascend(27), 0);
         }
     }
 
@@ -1429,7 +1483,7 @@ mod tests {
         $convert!(b);
         $convert!(c);
         let mut p1 = $ProductZipper::new(a.read_zipper(), [b.read_zipper(), c.read_zipper()]);
-        let mut p2 = $ProductZipper::new(a.read_zipper(), [b.read_zipper(), c.read_zipper()]);
+        let mut p2 = Floating::new($ProductZipper::new(a.read_zipper(), [b.read_zipper(), c.read_zipper()]));
 
         // Reference
         for _ in 0..23 {
@@ -1527,13 +1581,13 @@ mod tests {
                 moving_pz.ascend(moving_pz.path().len() - overlap);
             }
             if moving_pz.path().len() < path.len() {
-                moving_pz.descend_to(&path[moving_pz.path().len()..]);
+                moving_pz.try_descend_to(&path[moving_pz.path().len()..]);
                 assert!(moving_pz.path_exists());
             }
             assert_eq!(moving_pz.path(), path);
 
             let mut fresh_pz = new_pz();
-            fresh_pz.descend_to(path);
+            fresh_pz.try_descend_to(path);
 
             assert_eq!(moving_pz.path(), fresh_pz.path());
             assert_eq!(moving_pz.path_exists(), fresh_pz.path_exists());
@@ -1555,7 +1609,7 @@ mod tests {
         $convert!(map);
         let mut z = $ProductZipper::new(map.read_zipper(), [map.read_zipper(), map.read_zipper()]);
 
-        z.descend_to([3, 196, 50, 193, 52, 3, 196, 50, 194, 49, 54]);
+        z.try_descend_to([3, 196, 50, 193, 52, 3, 196, 50, 194, 49, 54]);
         assert_eq!(z.path_exists(), true);
         //This steps across a factor boundary, so it checks the reporting through the seam
         let mut observed = z.path().to_vec();
@@ -1575,7 +1629,7 @@ mod tests {
         ];
         let map: PathMap<()> = paths.iter().map(|path| (path, ())).collect();
         $convert!(map);
-        let mut z = $ProductZipper::new(map.read_zipper(), [map.read_zipper(), map.read_zipper()]);
+        let mut z = Floating::new($ProductZipper::new(map.read_zipper(), [map.read_zipper(), map.read_zipper()]));
 
         assert_eq!(z.path_exists(), true);
         z.descend_to_byte(3);
@@ -1614,80 +1668,82 @@ mod tests {
         assert_eq!(z.child_mask(), ByteMask::from_iter([3u8]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(3);
+        z.descend_to_existing_byte(3);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([196u8]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(196);
+        z.descend_to_existing_byte(196);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([101u8]));
         assert_eq!(z.is_val(), true);
 
-        z.descend_to_byte(101);
+        z.descend_to_existing_byte(101);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 2);
         assert_eq!(z.child_mask(), ByteMask::from_iter([49u8, 50]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(50);
+        z.descend_to_existing_byte(50);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([3u8]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(3);
+        z.descend_to_existing_byte(3);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([196u8]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(196);
+        z.descend_to_existing_byte(196);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.is_val(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([101u8]));
 
-        z.descend_to_byte(101);
+        z.descend_to_existing_byte(101);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 2);
         assert_eq!(z.child_mask(), ByteMask::from_iter([49u8, 50]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(49);
+        z.descend_to_existing_byte(49);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([3u8]));
         assert_eq!(z.is_val(), true);
 
-        z.descend_to_byte(3);
+        z.descend_to_existing_byte(3);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([196u8]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(196);
+        z.descend_to_existing_byte(196);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 1);
         assert_eq!(z.child_mask(), ByteMask::from_iter([101u8]));
         assert_eq!(z.is_val(), true);
 
-        z.descend_to_byte(101);
+        z.descend_to_existing_byte(101);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 2);
         assert_eq!(z.child_mask(), ByteMask::from_iter([49u8, 50]));
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(50);
+        z.descend_to_existing_byte(50);
         assert_eq!(z.path_exists(), true);
         assert_eq!(z.child_count(), 0);
         assert_eq!(z.child_mask(), ByteMask::EMPTY);
         assert_eq!(z.is_val(), false);
 
-        z.descend_to_byte(3);
-        assert_eq!(z.path_exists(), false);
+        let path = z.path().to_vec();
+        assert!(!z.descend_to_existing_byte(3));
+        assert_eq!(z.path(), path);
+        assert!(z.path_exists());
         assert_eq!(z.child_count(), 0);
         assert_eq!(z.child_mask(), ByteMask::EMPTY);
         assert_eq!(z.is_val(), false);
@@ -1704,8 +1760,8 @@ mod tests {
 
         let mut pz = $ProductZipper::new(pm.read_zipper(), [pm.read_zipper()]);
 
-        pz.descend_to_byte(1);
-        pz.descend_to_byte(192);
+        pz.descend_to_existing_byte(1);
+        pz.descend_to_existing_byte(192);
         assert_eq!(pz.child_count(), 3);
         assert_eq!(pz.child_mask(), ByteMask::from_iter([1u8, 4, 193]));
     }
@@ -1734,7 +1790,7 @@ mod tests {
         }
 
         // descend_to is already well tested, but we're using it to set up the conditions for the ascend tests
-        pz.descend_to(&full_path);
+        pz.try_descend_to(&full_path);
         assert_eq!(pz.path(), full_path);
         assert_eq!(pz.path_exists(), true);
         assert_eq!(pz.child_count(), 0);
@@ -1749,17 +1805,17 @@ mod tests {
 
         // test ascend_until
         pz.reset();
-        pz.descend_to(&full_path);
+        pz.try_descend_to(&full_path);
         assert!(pz.ascend_until() > 0);
-        assert_eq!(pz.path(), []);
+        assert!(pz.path().is_empty());
         assert_eq!(pz.path_exists(), true);
         assert_eq!(pz.child_count(), 1);
         assert_eq!(pz.is_val(), false);
 
         // test ascend_until_branch
-        pz.descend_to(&full_path);
+        pz.try_descend_to(&full_path);
         assert!(pz.ascend_until_branch() > 0);
-        assert_eq!(pz.path(), []);
+        assert!(pz.path().is_empty());
         assert_eq!(pz.path_exists(), true);
         assert_eq!(pz.child_count(), 1);
         assert_eq!(pz.is_val(), false);
@@ -1791,7 +1847,7 @@ mod tests {
         for cycle in 0..4 {
             pz.reset();
             assert_eq!(pz.path(), b"", "cycle {cycle}: reset should return to the root");
-            pz.descend_to(&full_path);
+            pz.try_descend_to(&full_path);
             assert_eq!(pz.path(), full_path, "cycle {cycle}: path mismatch");
             assert_eq!(pz.path_exists(), true, "cycle {cycle}: path_exists mismatch");
             assert_eq!(pz.child_count(), 0, "cycle {cycle}: child_count mismatch");
@@ -1815,7 +1871,7 @@ mod tests {
             let factors: Vec<_> = (0..3).into_iter().map(|_| map.read_zipper()).collect();
             let mut pz = $ProductZipper::new(map.read_zipper(), factors);
 
-            pz.descend_to(&full_path);
+            pz.try_descend_to(&full_path);
             assert_eq!(pz.path(), full_path, "mode {mode}: first descent");
 
             match mode {
@@ -1826,7 +1882,7 @@ mod tests {
             assert_eq!(pz.path(), b"", "mode {mode}: should have returned to the root");
 
             //The second descent must reach exactly the same place as the first
-            pz.descend_to(&full_path);
+            pz.try_descend_to(&full_path);
             assert_eq!(pz.path(), full_path, "mode {mode}: second descent");
             assert_eq!(pz.path_exists(), true, "mode {mode}: path_exists after redescent");
             assert_eq!(pz.child_count(), 0, "mode {mode}: child_count after redescent");
@@ -1846,7 +1902,7 @@ mod tests {
         let mut pz = $ProductZipper::new(l.read_zipper(), [r.read_zipper()]);
 
         //Descend into the first branch and on into the secondary factor
-        pz.descend_to(b"aXY");
+        pz.try_descend_to(b"aXY");
         assert_eq!(pz.path(), b"aXY");
         assert_eq!(pz.path_exists(), true);
 
@@ -1857,7 +1913,7 @@ mod tests {
         assert_eq!(pz.path(), b"b");
 
         //The sibling must be able to descend into its own copy of the secondary factor
-        pz.descend_to(b"XY");
+        pz.try_descend_to(b"XY");
         assert_eq!(pz.path(), b"bXY", "sibling should descend into the secondary factor");
         assert_eq!(pz.path_exists(), true);
     }
@@ -1876,7 +1932,7 @@ mod tests {
         let mut pz = $ProductZipper::new(l.read_zipper(), [r.read_zipper(), e.read_zipper()]);
         let full_path = b"ABBBBBBBBCC";
 
-        pz.descend_to(full_path);
+        pz.try_descend_to(full_path);
         assert_eq!(pz.path(), full_path);
         assert_eq!(pz.path_exists(), true);
         assert_eq!(pz.child_count(), 0);
@@ -1887,7 +1943,7 @@ mod tests {
         assert_eq!(pz.path_exists(), true);
 
         pz.reset();
-        pz.descend_to(full_path);
+        pz.try_descend_to(full_path);
         assert_eq!(pz.path(), full_path, "path after reset and redescent");
         assert_eq!(pz.path_exists(), true);
     }
@@ -1903,21 +1959,21 @@ mod tests {
         $convert!(l);
         $convert!(r);
         $convert!(e);
-        let mut pz = $ProductZipper::new(l.read_zipper_at_borrowed_path(b"abcdefghijklm"), [r.read_zipper(), e.read_zipper()]);
+        let mut pz = $ProductZipper::new(l.read_zipper_at_borrowed_path(b"abcdefghijklm").unwrap(), [r.read_zipper(), e.read_zipper()]);
 
         assert_eq!(pz.focus_factor(), 0);
         assert_eq!(pz.path_indices().len(), 0);
         assert_eq!(pz.path(), b"");
         assert_eq!(pz.origin_path(), b"abcdefghijklm");
 
-        pz.descend_to(b"nopqrstuvwxyz");
+        pz.try_descend_to(b"nopqrstuvwxyz");
         assert!(pz.path_exists());
 
         assert_eq!(pz.focus_factor(), 0);
         assert_eq!(pz.path(), b"nopqrstuvwxyz");
         assert_eq!(pz.origin_path(), b"abcdefghijklmnopqrstuvwxyz");
 
-        pz.descend_to(b"AB");
+        pz.try_descend_to(b"AB");
         assert!(pz.path_exists());
 
         assert_eq!(pz.focus_factor(), 1);
@@ -1928,7 +1984,7 @@ mod tests {
 
         pz.reset();
         assert_eq!(pz.child_mask(), ByteMask::from_iter([b'n']));
-        pz.descend_to(b"nopqrstuvwxyzbowph");
+        pz.try_descend_to(b"nopqrstuvwxyzbowph");
         assert!(pz.path_exists());
         assert_eq!(pz.focus_factor(), 2);
         assert_eq!(pz.path_indices()[0], 13);
@@ -1956,7 +2012,7 @@ mod tests {
                    (), impl Clone + for<'a> FnOnce((), &'a [u8], usize) -> ((), Option<SecondaryZ>)>
             where
                 V: Clone + Send + Sync,
-                PrimaryZ: ZipperMoving + ZipperPath + ZipperValues<V>,
+                PrimaryZ: ZipperAbsolutePath + ZipperValues<V>,
                 SecondaryZ: ZipperMoving + ZipperPath + Clone,
                 L: IntoIterator<Item = SecondaryZ>,
         {
@@ -1992,7 +2048,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path), [])
+            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     crate::zipper::zipper_moving_tests::zipper_val_at_tests!(product_zipper,
@@ -2002,7 +2058,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path), [])
+            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     crate::zipper::zipper_iteration_tests::zipper_iteration_tests!(product_zipper,
@@ -2012,7 +2068,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path), [])
+            ProductZipper::new::<_, TrieRef<()>, _>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     crate::zipper::zipper_moving_tests::zipper_moving_tests!(product_zipper_generic,
@@ -2022,7 +2078,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path), [])
+            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     crate::zipper::zipper_moving_tests::zipper_val_at_tests!(product_zipper_generic,
@@ -2032,7 +2088,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path), [])
+            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     crate::zipper::zipper_iteration_tests::zipper_iteration_tests!(product_zipper_generic,
@@ -2042,7 +2098,7 @@ mod tests {
             btm
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path), [])
+            ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path).unwrap(), [])
     });
 
     /// A failed sibling step at the root of a factor stays in that factor

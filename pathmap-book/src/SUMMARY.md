@@ -14,6 +14,7 @@
     - [Iteration](./1.02.05_zipper_iter.md)
     - [Modifying the Trie](./1.02.06_zipper_writing.md)
     - [Algebra on Subtries](./1.02.07_zipper_algebra.md)
+    - [Grounded and Floating Zippers](./1.02.08_grounded_zippers.md)
 - [Concurrent Zippers](./1.03.00_multi_zipper.md)
     - [Multi-threading](./1.03.01_multithreading.md)
 - [Abstract Zippers and Virtual Tries](./1.04.00_abstract_zippers.md)

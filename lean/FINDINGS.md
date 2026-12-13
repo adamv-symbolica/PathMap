@@ -97,9 +97,11 @@ Reaching `[1]` with `descend_to` instead makes the same round trip succeed.  So
 the defect is better stated as *a token-maintaining move leaves the zipper
 navigating wrongly*, rather than as anything specific to `to_next_val`.
 
-## 3. A read zipper can escape its own root
+## 3. A read zipper could escape its own root (closed)
 
-`case: root_escape` — **containment violation; relevant to `ZipperHead` safety**
+`case: root_escape` — **historical containment violation**
+
+The sibling step now checks the zipper's own root. Opening a grounded read zipper at the missing root in this reproducer returns `None`.
 
 ```rust
 map.insert(&[0, 0, 3], 161);
@@ -351,8 +353,7 @@ fn val_count(&self) -> usize {
 }
 ```
 
-It even returns a non-zero count at a focus that does not exist.  This is the
-single most common divergence in the ACT run (117 of 500 programs).
+The old floating ACT cursor could also return a non-zero count at a missing focus. Grounded ACT readers only reach existing focuses.
 
 ### A2. `descend_first_k_path()` only walks the leftmost chain
 

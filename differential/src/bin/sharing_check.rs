@@ -119,14 +119,14 @@ fn main() {
         match guard(|| {
             let mut m = fan_out(&src, &spots);
             let before: Vec<_> = spots[1..].iter()
-                .map(|s| contents(&m.read_zipper_at_path(s).make_map())).collect();
+                .map(|s| contents(&m.read_zipper_at_path(s).map_or_else(PathMap::new, |z| z.make_map()))).collect();
             {
                 let mut wz = m.write_zipper_at_path(spots[0]);
                 wz.descend_to(&[3u8, 3]);
                 wz.set_val(999);
             }
             let after: Vec<_> = spots[1..].iter()
-                .map(|s| contents(&m.read_zipper_at_path(s).make_map())).collect();
+                .map(|s| contents(&m.read_zipper_at_path(s).map_or_else(PathMap::new, |z| z.make_map()))).collect();
             before == after
         }) {
             Ok(true) => cow.0 += 1,

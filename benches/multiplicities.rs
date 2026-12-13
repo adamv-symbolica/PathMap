@@ -23,12 +23,12 @@ fn main() {
 
     let pm2 = pm0.join(&pm1);
 
-    let large_val_count = pm2.read_zipper_at_path(&[b'C']).val_count();
+    let large_val_count = pm2.read_zipper_at_path(&[b'C']).unwrap().val_count();
     println!("number of C atoms {:?}", large_val_count);
     if SILLY_LARGE_COUNTS {
         assert_eq!(large_val_count, (1 << 63) / 2 + 3); // size(0..(1<<63) by 2) + the three C's in pm0
     }
-    println!("number of O atoms {:?}", pm2.read_zipper_at_path(&[b'O']).val_count());
+    println!("number of O atoms {:?}", pm2.read_zipper_at_path(&[b'O']).unwrap().val_count());
 
     #[cfg(feature="viz")]
     {

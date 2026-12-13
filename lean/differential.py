@@ -203,8 +203,6 @@ KNOWN = [
     (["ACT-VALCOUNT-ONLY"],
      "ACTZipper::val_count() counts from the zipper root, not the focus "
      "[act: val_count_ignores_focus]"),
-    (["ESCAPED-ROOT"],
-     "a zipper left its own root: root_prefix_path() changed [root_escape]"),
     (["to_next_val"],
      "to_next_val() misses downstream values after a token-maintaining move "
      "[to_next_val_after_step]"),
@@ -483,9 +481,9 @@ class RandomInputs(InputSource):
     `randbytes` alone is ~39x faster than that loop.
     """
 
-    def __init__(self, seed, count, maxlen, selectors=NOPS):
+    def __init__(self, seed, count, maxlen, selectors=None):
         self.seed, self.count, self.maxlen = seed, count, maxlen
-        self.header = input_header(selectors)
+        self.header = input_header(NOPS if selectors is None else selectors)
 
     def __len__(self):
         return self.count
@@ -553,9 +551,11 @@ class ConvexInputs(InputSource):
                 blob.append(v)
         path(root0)
         path(root1)
-        for target, focus in ((0, focus0), (1, focus1)):
-            blob.extend([18, target])  # move_to_path
-            path(focus)
+        blob.extend([18, 0])  # move_to_path
+        path(focus0)
+        if right:
+            blob.extend([18, 1])  # move_to_existing_path
+            path(focus1)
         for op in (61, 63, 62, 64, *range(65, 75)):
             # Restore exactly the same valued input, including after branches
             # introduces keys that were absent from the original left map.
@@ -665,8 +665,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--maxlen", type=int, default=300)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--act", action="store_true",
-                    help="use an ArenaCompactTree as the read source")
+    read_mode = ap.add_mutually_exclusive_group()
+    read_mode.add_argument("--act", action="store_true",
+                           help="use an ArenaCompactTree as the grounded read source")
+    read_mode.add_argument("--floating", action="store_true",
+                           help="use a Floating adapter as the read source")
     ap.add_argument("-j", "--jobs", type=int, default=1,
                     help="run this many worker processes in parallel "
                          "(each owns its own pair of children)")
@@ -696,8 +699,9 @@ def main():
     source = ChainInputs(sources)
     n_inputs = len(source)
 
-    oracle_argv = [ORACLE] + (["--act"] if args.act else [])
-    other_argv = [trace_bin]
+    mode = ["--floating"] if args.floating else []
+    oracle_argv = [ORACLE] + (["--act"] if args.act else mode)
+    other_argv = [trace_bin] + mode
     faildir = []          # created on first failure only
 
     def save(idx):

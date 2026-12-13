@@ -1,7 +1,7 @@
 use crate::{
     utils::ByteMask,
     zipper::{
-        PathObserver, Zipper, ZipperAbsolutePath, ZipperIteration, ZipperMoving, ZipperPath, ZipperPathBuffer, ZipperReadOnlyConditionalValues, ZipperReadOnlyValues, ZipperValues, ZipperValuesAt
+        PathObserver, Zipper, ZipperAbsolutePath, ZipperFloating, ZipperIteration, ZipperMoving, ZipperPath, ZipperPathBuffer, ZipperReadOnlyConditionalValues, ZipperReadOnlyValues, ZipperValues, ZipperValuesAt
     },
 };
 
@@ -73,10 +73,13 @@ impl<Z: ZipperMoving> ZipperMoving for PathTracker<Z> {
         }
     }
     fn val_count(&self) -> usize { self.zipper.val_count() }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
+    fn try_descend_to<K: AsRef<[u8]>>(&mut self, path: K) -> bool {
         let path = path.as_ref();
+        if !self.zipper.try_descend_to(path) {
+            return false;
+        }
         self.path.extend_from_slice(path);
-        self.zipper.descend_to(path)
+        true
     }
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
         let path = path.as_ref();
@@ -97,10 +100,6 @@ impl<Z: ZipperMoving> ZipperMoving for PathTracker<Z> {
         let descended = self.zipper.descend_to_val(path);
         self.path.extend_from_slice(&path[..descended]);
         descended
-    }
-    fn descend_to_byte(&mut self, k: u8) {
-        self.path.push(k);
-        self.zipper.descend_to_byte(k)
     }
     fn descend_indexed_byte(&mut self, child_idx: usize) -> Option<u8> {
         let byte = self.zipper.descend_indexed_byte(child_idx)?;
@@ -154,6 +153,18 @@ impl<Z: ZipperMoving> ZipperMoving for PathTracker<Z> {
         let byte = self.zipper.to_prev_sibling_byte()?;
         *self.path.last_mut().expect("path must not be empty") = byte;
         Some(byte)
+    }
+}
+
+impl<Z: ZipperFloating> ZipperFloating for PathTracker<Z> {
+    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
+        let path = path.as_ref();
+        self.path.extend_from_slice(path);
+        self.zipper.descend_to(path)
+    }
+    fn descend_to_byte(&mut self, k: u8) {
+        self.path.push(k);
+        self.zipper.descend_to_byte(k)
     }
 }
 
@@ -240,7 +251,7 @@ mod tests {
             keys.into_iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |trie: &mut PathMap<()>, path: &[u8]| {
-            PathTracker::with_origin(trie.read_zipper_at_path(path), path)
+            PathTracker::with_origin(trie.read_zipper_at_path(path).unwrap(), path)
         }
     );
 
@@ -249,7 +260,7 @@ mod tests {
             keys.into_iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |trie: &mut PathMap<()>, path: &[u8]| {
-            PathTracker::with_origin(trie.read_zipper_at_path(path), path)
+            PathTracker::with_origin(trie.read_zipper_at_path(path).unwrap(), path)
         }
     );
 }

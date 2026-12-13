@@ -21,6 +21,7 @@ use differential::algebraic::{
     value::{Bits, FuzzValue},
 };
 use pathmap::ring::{AlgebraicResult, DistributiveLattice, Lattice};
+use pathmap::zipper::ZipperFloating;
 
 /// Collect the signatures an input produces that `KNOWN` does not document.
 ///

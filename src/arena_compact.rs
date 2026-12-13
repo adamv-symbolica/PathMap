@@ -2119,7 +2119,8 @@ where
                 let child_id = old_kids[old_idx];
                 old_idx += 1;
                 if in_new {
-                    self.zipper.descend_to_byte(byte);
+                    // SAFETY: This byte was selected from the zipper\'s current mask.
+                    unsafe { self.zipper.descend_to_byte_unchecked(byte) };
                     let (merged, child_changed) = self.merge_node(child_id)?;
                     self.zipper.ascend_byte();
                     changed |= child_changed;
@@ -2129,7 +2130,8 @@ where
                 }
             } else {
                 changed = true;
-                self.zipper.descend_to_byte(byte);
+                // SAFETY: This byte was selected from the zipper\'s current mask.
+                unsafe { self.zipper.descend_to_byte_unchecked(byte) };
                 let node = self.fresh_subtree()?;
                 self.zipper.ascend_byte();
                 children.push(Merged::Fresh(node));
@@ -2161,7 +2163,8 @@ where
             let z_mask = self.zipper.child_mask();
             z_mask.count_bits() == 1 && z_mask.test_bit(data[j])
         } {
-            self.zipper.descend_to_byte(data[j]);
+            // SAFETY: This byte was selected from the zipper\'s current mask.
+            unsafe { self.zipper.descend_to_byte_unchecked(data[j]) };
             j += 1;
         }
 
@@ -2179,7 +2182,8 @@ where
                 } else {
                     let mut fresh = Vec::with_capacity(z_mask.count_bits());
                     for byte in z_mask.iter() {
-                        self.zipper.descend_to_byte(byte);
+                        // SAFETY: This byte was selected from the zipper\'s current mask.
+                        unsafe { self.zipper.descend_to_byte_unchecked(byte) };
                         fresh.push(self.fresh_subtree()?);
                         self.zipper.ascend_byte();
                     }
@@ -2199,7 +2203,8 @@ where
             let z_val = self.z_val();
             let matched = z_mask.test_bit(b_old);
             let cont: Option<Merged> = if matched {
-                self.zipper.descend_to_byte(b_old);
+                // SAFETY: This byte was selected from the zipper\'s current mask.
+                unsafe { self.zipper.descend_to_byte_unchecked(b_old) };
                 let merged = self.merge_line_from(line, j + 1)?;
                 self.zipper.ascend_byte();
                 merged
@@ -2223,7 +2228,8 @@ where
                     if byte == b_old {
                         children.push(cont.take().unwrap());
                     } else {
-                        self.zipper.descend_to_byte(byte);
+                        // SAFETY: This byte was selected from the zipper\'s current mask.
+                        unsafe { self.zipper.descend_to_byte_unchecked(byte) };
                         let node = self.fresh_subtree()?;
                         self.zipper.ascend_byte();
                         children.push(Merged::Fresh(node));
@@ -2302,13 +2308,15 @@ where
             }
             let byte = mask.iter().next().unwrap();
             segment.push(byte);
-            self.zipper.descend_to_byte(byte);
+            // SAFETY: This byte was selected from the zipper\'s current mask.
+            unsafe { self.zipper.descend_to_byte_unchecked(byte) };
         }
         let value = self.z_val();
         let mask = self.zipper.child_mask();
         let mut children = Vec::with_capacity(mask.count_bits());
         for byte in mask.iter() {
-            self.zipper.descend_to_byte(byte);
+            // SAFETY: This byte was selected from the zipper\'s current mask.
+            unsafe { self.zipper.descend_to_byte_unchecked(byte) };
             children.push(self.fresh_subtree()?);
             self.zipper.ascend_byte();
         }
@@ -2377,11 +2385,9 @@ where Storage: AsRef<[u8]>
     cur_node: Node,
     stack: Vec<StackFrame>,
     path: Vec<u8>,
-    pub(crate) invalid: usize,
     // origin_* fields are used to remember the position of zipper's root
     origin_depth: usize,
     origin_node_depth: usize,
-    origin_invalid: usize,
     _marker: PhantomData<Value>,
 }
 
@@ -2391,7 +2397,7 @@ where Storage: AsRef<[u8]>
     fn clone(&self) -> Self {
         let Self {
             tree, cur_node, stack, path,
-            origin_depth, origin_node_depth, invalid, origin_invalid, ..
+            origin_depth, origin_node_depth, ..
         } = self;
         Self {
             tree,
@@ -2400,8 +2406,6 @@ where Storage: AsRef<[u8]>
             path: path.clone(),
             origin_depth: *origin_depth,
             origin_node_depth: *origin_node_depth,
-            invalid: *invalid,
-            origin_invalid: *origin_invalid,
             _marker: PhantomData,
         }
     }
@@ -2416,14 +2420,13 @@ where Storage: AsRef<[u8]>
     }
 
     #[inline]
-    pub fn read_zipper_at_path_u64<'tree>(&'tree self, path: &[u8]) -> ACTZipper<'tree, Storage, u64> {
+    pub fn read_zipper_at_path_u64<'tree>(&'tree self, path: &[u8]) -> Option<ACTZipper<'tree, Storage, u64>> {
         let mut rz = ACTZipper::from_tree(self);
-        rz.descend_to(path);
-        rz.with_root_here()
+        rz.try_descend_to(path).then(|| rz.with_root_here())
     }
 
     #[inline]
-    pub fn read_zipper_at_borrowed_path_u64<'tree>(&'tree self, path: &[u8]) -> ACTZipper<'tree, Storage, u64> {
+    pub fn read_zipper_at_borrowed_path_u64<'tree>(&'tree self, path: &[u8]) -> Option<ACTZipper<'tree, Storage, u64>> {
         self.read_zipper_at_path_u64(path)
     }
 
@@ -2433,14 +2436,13 @@ where Storage: AsRef<[u8]>
     }
 
     #[inline]
-    pub fn read_zipper_at_path<'tree>(&'tree self, path: &[u8]) -> ACTZipper<'tree, Storage, ()> {
+    pub fn read_zipper_at_path<'tree>(&'tree self, path: &[u8]) -> Option<ACTZipper<'tree, Storage, ()>> {
         let mut rz = ACTZipper::from_tree(self);
-        rz.descend_to(path);
-        rz.with_root_here()
+        rz.try_descend_to(path).then(|| rz.with_root_here())
     }
 
     #[inline]
-    pub fn read_zipper_at_borrowed_path<'tree>(&'tree self, path: &[u8]) -> ACTZipper<'tree, Storage, ()> {
+    pub fn read_zipper_at_borrowed_path<'tree>(&'tree self, path: &[u8]) -> Option<ACTZipper<'tree, Storage, ()>> {
         self.read_zipper_at_path(path)
     }
 }
@@ -2454,8 +2456,6 @@ where Storage: AsRef<[u8]>
         ACTZipper {
             tree, cur_node,
             path: Vec::new(),
-            invalid: 0,
-            origin_invalid: 0,
             origin_depth: 0,
             origin_node_depth: 0,
             stack: Vec::from([stack_frame]),
@@ -2465,7 +2465,6 @@ where Storage: AsRef<[u8]>
 
     fn with_root_here(mut self) -> Self {
         self.origin_depth = self.path.len();
-        self.origin_invalid = self.invalid;
         if self.stack.len() > 1 {
             let last = self.stack.len() - 1;
             self.stack.swap(0, last);
@@ -2501,14 +2500,11 @@ where Storage: AsRef<[u8]>
 {
     /// Returns `true` if the zipper's focus is on a path within the trie, otherwise `false`
     fn path_exists(&self) -> bool {
-        self.invalid == 0
+        true
     }
 
     /// Returns `true` if there is a value at the zipper's focus, otherwise `false`
     fn is_val(&self) -> bool {
-        if self.invalid > 0 {
-            return false;
-        }
         match &self.cur_node {
             Node::Branch(node) => {
                 node.value.is_some()
@@ -2529,9 +2525,6 @@ where Storage: AsRef<[u8]>
     ///
     /// Returns 0 if the focus is on a leaf
     fn child_count(&self) -> usize {
-        if self.invalid > 0 {
-            return 0;
-        }
         match &self.cur_node {
             Node::Branch(node) => {
                 node.bytemask.count_bits()
@@ -2552,9 +2545,6 @@ where Storage: AsRef<[u8]>
     ///
     /// Returns an empty mask if the focus is on a leaf or non-existent path
     fn child_mask(&self) -> ByteMask {
-        if self.invalid > 0 {
-            return ByteMask::EMPTY;
-        }
         match &self.cur_node {
             Node::Branch(node) => {
                 node.bytemask
@@ -2648,9 +2638,6 @@ where Storage: AsRef<[u8]>
     where
         F: FnMut(Node, usize) -> Option<R>,
     {
-        if self.invalid > 0 {
-            return None;
-        }
 
         let mut path = path;
         let mut cur_node = self.cur_node.clone();
@@ -2712,37 +2699,9 @@ where Storage: AsRef<[u8]>
         })
     }
 
-    /// Ascends any non-existent portion of the path.  Returns the number of steps ascended
-    ///
-    /// `limit` sets an upper bound on the number of steps that will be ascended
-    fn ascend_invalid(&mut self, limit: Option<usize>) -> usize {
-        if self.invalid == 0 {
-            return 0;
-        }
-        let len = self.path.len();
-        let mut invalid_cut = self.invalid.min(len - self.origin_depth);
-        if let Some(limit) = limit {
-            invalid_cut = invalid_cut.min(limit);
-        }
-        self.path.truncate(len - invalid_cut);
-        self.invalid = self.invalid - invalid_cut;
-        invalid_cut
-    }
-
     fn ascend_to_branch(&mut self, need_value: bool) -> usize {
         self.trace_pos();
         let start_len = self.path.len();
-        if self.invalid > 0 {
-            self.ascend_invalid(None);
-            if self.invalid > 0 {
-                return start_len - self.path.len();
-            }
-
-            //The deepest real ancestor stops the ascent if the *focus* has a value (when needed) or branches
-            if (need_value && self.is_val()) || self.child_count() > 1 {
-                return start_len - self.path.len();
-            }
-        }
         while let Some(top_frame) = self.stack.last_mut() {
             let mut nchildren = top_frame.child_count;
             // case: partway into the node
@@ -2773,9 +2732,6 @@ where Storage: AsRef<[u8]>
 
     fn descend_cond(&mut self, path: &[u8], on_value: bool) -> usize {
         self.trace_pos();
-        if self.invalid > 0 {
-            return 0;
-        }
         let mut descended = 0;
         let mut path = path.as_ref();
         'descend: while !path.is_empty() {
@@ -2833,47 +2789,7 @@ where Storage: AsRef<[u8]>
         descended
     }
 
-    #[cold]
-    #[inline(never)]
-    fn to_sibling_from_nonexistent_path(&mut self, next: bool) -> Option<u8> {
-        // A sibling can only exist when the final byte alone is nonexistent and
-        // its parent is therefore an existing trie position.
-        if self.invalid != 1 || self.at_root() {
-            return None;
-        }
-
-        let cur_byte = *self.path.last().unwrap();
-        let (sibling_byte, sibling_idx) = match &self.cur_node {
-            Node::Line(line) => {
-                let frame = self.stack.last().unwrap();
-                let byte = *self.tree.get_line(line.path).get(frame.node_depth)?;
-                if (next && byte > cur_byte) || (!next && byte < cur_byte) {
-                    (byte, 0)
-                } else {
-                    return None;
-                }
-            }
-            Node::Branch(node) => {
-                let byte = if next {
-                    node.bytemask.next_bit(cur_byte)
-                } else {
-                    node.bytemask.prev_bit(cur_byte)
-                }?;
-                (byte, node.bytemask.index_of(byte) as usize)
-            }
-        };
-
-        self.path.pop();
-        self.invalid = 0;
-        let result = self.descend_indexed_byte(sibling_idx);
-        debug_assert_eq!(result, Some(sibling_byte));
-        result
-    }
-
     fn to_sibling(&mut self, next: bool) -> Option<u8> {
-        if self.invalid > 0 {
-            return self.to_sibling_from_nonexistent_path(next);
-        }
 
         let top_frame = self.stack.last().unwrap();
         if self.stack.len() <= 1 || top_frame.node_depth > 0 {
@@ -2938,9 +2854,8 @@ impl<'tree, Storage> ZipperForking<()> for ACTZipper<'tree, Storage, ()>
 where Storage: AsRef<[u8]>
 {
     type ReadZipperT<'t> = ACTZipper<'t, Storage, ()> where Self: 't;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
-        if !self.path_exists() { return None; }
-        Some(self.clone().with_root_here())
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        self.clone().with_root_here()
     }
 }
 
@@ -2948,9 +2863,8 @@ impl<'tree, Storage> ZipperForking<u64> for ACTZipper<'tree, Storage, u64>
 where Storage: AsRef<[u8]>
 {
     type ReadZipperT<'t> = ACTZipper<'t, Storage, u64> where Self: 't;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
-        if !self.path_exists() { return None; }
-        Some(self.clone().with_root_here())
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        self.clone().with_root_here()
     }
 }
 
@@ -3035,7 +2949,6 @@ where Storage: AsRef<[u8]>
         // restore origin_* state
         self.stack[0].node_depth = self.origin_node_depth;
         self.path.truncate(self.origin_depth);
-        self.invalid = self.origin_invalid;
     }
 
     /// Returns the total number of values contained at and below the zipper's focus, including the focus itself
@@ -3059,23 +2972,11 @@ where Storage: AsRef<[u8]>
     ///
     /// Returns `true` if the zipper points to an existing path within the tree, otherwise `false`.  The
     /// zipper's location will be updated, regardless of whether or not the path exists within the tree.
-    fn descend_to<P: AsRef<[u8]>>(&mut self, path: P) {
-        timed_span!(DescendTo, COUNTERS);
-        let path = path.as_ref();
-        let depth = path.len();
-        let descended = self.descend_to_existing(path);
-        if descended != depth {
-            self.path.extend_from_slice(&path[descended..]);
-            self.invalid += depth - descended;
-        }
-    }
 
     /// Moves the zipper deeper into the trie, following the path specified by `k`, relative to the current
     /// zipper focus.  Descent stops at the point where the path does not exist
     ///
-    /// Returns the number of bytes descended along the path.  The zipper's focus will always be on an
-    /// existing path after this method returns, unless the method was called with the focus on a
-    /// non-existent path.
+    /// Returns the number of bytes descended along the path.
     fn descend_to_existing<P: AsRef<[u8]>>(&mut self, path: P) -> usize {
         timed_span!(DescendToExisting, COUNTERS);
         self.descend_cond(path.as_ref(), false)
@@ -3093,13 +2994,6 @@ where Storage: AsRef<[u8]>
         self.descend_cond(path.as_ref(), true)
     }
 
-    /// Moves the zipper one byte deeper into the trie.  Identical in effect to [descend_to](Self::descend_to)
-    /// with a 1-byte key argument
-    fn descend_to_byte(&mut self, k: u8) {
-        timed_span!(DescendToByte, COUNTERS);
-        self.descend_to(&[k])
-    }
-
     /// Descends the zipper's focus one byte into a child branch uniquely identified by `child_idx`
     ///
     /// `child_idx` must within the range `0..child_count()` or this method will do nothing and return `false`
@@ -3109,9 +3003,6 @@ where Storage: AsRef<[u8]>
     /// index-based paths may not be stored as locations within the trie.
     fn descend_indexed_byte(&mut self, idx: usize) -> Option<u8> {
         timed_span!(DescendIndexedByte, COUNTERS);
-        if self.invalid > 0 {
-            return None;
-        }
         self.trace_pos();
         let mut child_id: Option<NodeId> = None;
         let descended_byte;
@@ -3229,10 +3120,6 @@ where Storage: AsRef<[u8]>
         timed_span!(Ascend, COUNTERS);
         self.trace_pos();
         let mut remaining = steps;
-        remaining -= self.ascend_invalid(Some(remaining));
-        if self.invalid > 0 {
-            return steps - remaining;
-        }
         while let Some(top_frame) = self.stack.last_mut() {
             let rest_path = &self.path[self.origin_depth..];
             let mut this_steps = remaining.min(top_frame.node_depth).min(rest_path.len());
@@ -3287,6 +3174,9 @@ where Storage: AsRef<[u8]>
 
     // default
     // fn to_next_step<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool;
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
+        self.descend_cond(&[k], false) == 1
+    }
 }
 
 impl<Storage, Value> ZipperIteration for ACTZipper<'_, Storage, Value>
@@ -3413,7 +3303,7 @@ where
 mod tests {
     use super::{ArenaCompactTree, ACTZipper};
     use crate::{
-        morphisms::Catamorphism, PathMap, zipper::{zipper_iteration_tests, zipper_moving_tests, ZipperIteration, ZipperMoving, ZipperPath, ZipperValues, ZipperValuesAt}
+        morphisms::Catamorphism, PathMap, zipper::{zipper_iteration_tests, zipper_moving_tests, ZipperFloating, ZipperIteration, ZipperMoving, ZipperPath, ZipperValues, ZipperValuesAt}
     };
 
     zipper_moving_tests::zipper_moving_tests!(arena_compact_zipper,
@@ -3422,7 +3312,20 @@ mod tests {
             ArenaCompactTree::from_zipper(btm.read_zipper(), |&_v| 0)
         },
         |trie: &mut ArenaCompactTree<Vec<u8>>, path: &[u8]| -> ACTZipper<'_, Vec<u8>, ()> {
-            trie.read_zipper_at_path(path)
+            trie.read_zipper_at_path(path).unwrap()
+        }
+    );
+
+    zipper_moving_tests::zipper_floating_moving_tests!(arena_compact_zipper,
+        |keys: &[&[u8]]| {
+            let btm = keys.into_iter().map(|k| (k, ())).collect::<PathMap<()>>();
+            ArenaCompactTree::from_zipper(btm.read_zipper(), |&_v| 0)
+        },
+        |trie: &mut ArenaCompactTree<Vec<u8>>, path: &[u8]| {
+            match trie.read_zipper_at_path(path) {
+                Some(zipper) => crate::zipper::Floating::new(zipper),
+                None => crate::zipper::Floating::missing(path),
+            }
         }
     );
 
@@ -3432,7 +3335,7 @@ mod tests {
             ArenaCompactTree::from_zipper(btm.read_zipper(), |&_v| 0)
         },
         |trie: &mut ArenaCompactTree<Vec<u8>>, path: &[u8]| -> ACTZipper<'_, Vec<u8>, ()> {
-            trie.read_zipper_at_path(path)
+            trie.read_zipper_at_path(path).unwrap()
         }
     );
 
@@ -3442,7 +3345,7 @@ mod tests {
             ArenaCompactTree::from_zipper(btm.read_zipper(), |&_v| 0)
         },
         |trie: &mut ArenaCompactTree<Vec<u8>>, path: &[u8]| -> ACTZipper<'_, Vec<u8>, ()> {
-            trie.read_zipper_at_path(path)
+            trie.read_zipper_at_path(path).unwrap()
         }
     );
 
@@ -4234,7 +4137,7 @@ mod tests {
         }
         //From a focus below the root, and with no path of that length at all
         let mut az = t.read_zipper_u64();
-        az.descend_to(b"b");
+        az.try_descend_to(b"b");
         assert!(!az.descend_first_k_path(3));
         assert_eq!(az.path(), b"b");
         assert!(az.descend_first_k_path(2));
@@ -4256,8 +4159,8 @@ mod tests {
         let t = ArenaCompactTree::from_zipper(m.read_zipper(), |&v| v);
         //Rooted two bytes into the line under branch byte 01, so the root is mid-line
         for root in [&b"\x01\x03\x02"[..], b"\x01\x03"] {
-            let mut az = t.read_zipper_at_path_u64(root);
-            let mut pz = m.read_zipper_at_path(root);
+            let mut az = t.read_zipper_at_path_u64(root).unwrap();
+            let mut pz = m.read_zipper_at_path(root).unwrap();
             //At the root both are no-ops
             assert_eq!(az.ascend_until_branch(), pz.ascend_until_branch());
             assert_eq!(az.ascend_until(), pz.ascend_until());
@@ -4292,15 +4195,15 @@ mod tests {
         m.insert(&[1u8, 1], 72);
         let t = ArenaCompactTree::from_zipper(m.read_zipper(), |&v| v);
 
-        assert!(t.read_zipper_at_path(&[1u8]).fork_read_zipper().is_some());
+        assert!(t.read_zipper_at_path(&[1u8]).unwrap().fork_read_zipper().at_root());
 
         for root in [&[1u8, 1, 3][..], &[9u8], &[1u8, 0, 2, 5, 5]] {
             let mut az = t.read_zipper_u64();
-            az.descend_to(root);
-            assert!(!az.path_exists(), "{root:?}");
-            assert!(az.fork_read_zipper().is_none(), "{root:?}");
-            assert!(t.read_zipper_at_path(root).fork_read_zipper().is_none(), "{root:?}");
-            let mut fork = t.read_zipper_at_path_u64(root);
+            assert!(!az.try_descend_to(root), "{root:?}");
+            assert!(az.at_root(), "{root:?}");
+            assert!(t.read_zipper_at_path(root).is_none(), "{root:?}");
+            assert!(t.read_zipper_at_path_u64(root).is_none(), "{root:?}");
+            let mut fork = Floating::<ACTZipper<'_, Vec<u8>, u64>>::missing(root);
             assert!(!fork.path_exists(), "{root:?}");
             assert_eq!(fork.val(), None, "{root:?}");
             fork.reset();
@@ -4313,9 +4216,10 @@ mod tests {
         }
 
         //The same through a zipper created at an off-trie path
-        let mut az = t.read_zipper_at_path_u64(&[1u8, 1, 3]);
+        let root = [1, 1, 3];
+        let mut az = Floating::from_at_path(root, t.read_zipper_at_path_u64(&root));
         assert_eq!(az.val(), None);
-        az.descend_to(&[0u8]);
+        az.descend_to([0]);
         az.reset();
         assert_eq!(az.val(), None);
         assert!(!az.path_exists());
@@ -4333,7 +4237,7 @@ mod tests {
         let t = ArenaCompactTree::from_zipper(m.read_zipper(), |&v| v);
 
         //One byte off the trie, with a sibling on either side
-        let mut az = t.read_zipper_u64();
+        let mut az = Floating::new(t.read_zipper_u64());
         az.descend_to(&[2u8]);
         assert!(!az.path_exists());
         assert_eq!(az.to_next_sibling_byte(), Some(3));
@@ -4346,7 +4250,7 @@ mod tests {
         assert_eq!(az.val(), Some(&5));
 
         //No sibling on that side: the zipper stays where it was
-        let mut az = t.read_zipper_u64();
+        let mut az = Floating::new(t.read_zipper_u64());
         az.descend_to(&[0u8]);
         assert_eq!(az.to_prev_sibling_byte(), None);
         assert_eq!(az.path(), &[0u8]);
@@ -4354,13 +4258,13 @@ mod tests {
         assert_eq!(az.to_next_sibling_byte(), Some(1));
 
         //Two bytes off the trie: the parent is not real, so there is no sibling
-        let mut az = t.read_zipper_u64();
+        let mut az = Floating::new(t.read_zipper_u64());
         az.descend_to(&[2u8, 0]);
         assert_eq!(az.to_next_sibling_byte(), None);
         assert_eq!(az.path(), &[2u8, 0]);
 
         //`to_next_step` from an off-trie focus visits what follows it
-        let mut az = t.read_zipper_u64();
+        let mut az = Floating::new(t.read_zipper_u64());
         az.descend_to(&[0u8]);
         let mut seen = Vec::new();
         while az.to_next_step() { seen.push(az.path().to_vec()); }

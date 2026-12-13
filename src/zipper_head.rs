@@ -9,25 +9,26 @@ use crate::zipper_tracking::*;
 use crate::dense_byte_node::CellByteNode;
 
 pub trait ZipperCreation<'trie, V: Clone + Send + Sync, A: Allocator = GlobalAlloc> {
-    /// Creates a new read-only [Zipper] with the path specified from the `ZipperHead`
-    fn read_zipper_at_path<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Result<ReadZipperTracked<'a, 'static, V, A>, Conflict> where 'trie: 'a;
+    /// Creates a read-only [Zipper] rooted at the given path relative to the zipper head.
+    /// Returns `Ok(None)` when the path is missing and `Err` when a write zipper overlaps it.
+    fn read_zipper_at_path<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Result<Option<ReadZipperTracked<'a, 'static, V, A>>, Conflict> where 'trie: 'a;
 
     /// A more efficient version of [read_zipper_at_path](ZipperCreation::read_zipper_at_path), where the returned
     /// zipper is constrained by the `'path` lifetime
-    fn read_zipper_at_borrowed_path<'a, 'path>(&'a self, path: &'path[u8]) -> Result<ReadZipperTracked<'a, 'path, V, A>, Conflict> where 'trie: 'a;
+    fn read_zipper_at_borrowed_path<'a, 'path>(&'a self, path: &'path[u8]) -> Result<Option<ReadZipperTracked<'a, 'path, V, A>>, Conflict> where 'trie: 'a;
 
     /// Creates a new read-only [Zipper] with the path specified from the `ZipperHead`, where the caller
     /// guarantees that there are and there never will be any conflicts with any [write zippers](ZipperWriting)s at this time
     /// or any time before the returned zipper is dropped
     ///
     /// The returned type is [ReadZipperTracked] although the tracking logic will be skipped in release mode.
-    unsafe fn read_zipper_at_path_unchecked<'a, K: AsRef<[u8]>>(&'a self, path: K) -> ReadZipperTracked<'a, 'static, V, A> where 'trie: 'a;
+    unsafe fn read_zipper_at_path_unchecked<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Option<ReadZipperTracked<'a, 'static, V, A>> where 'trie: 'a;
 
     /// A more efficient version of [read_zipper_at_path_unchecked](ZipperCreation::read_zipper_at_path_unchecked),
     /// where the returned zipper is constrained by the `'path` lifetime
     ///
     /// The returned type is [ReadZipperTracked] although the tracking logic will be skipped in release mode.
-    unsafe fn read_zipper_at_borrowed_path_unchecked<'a, 'path>(&'a self, path: &'path[u8]) -> ReadZipperTracked<'a, 'path, V, A> where 'trie: 'a;
+    unsafe fn read_zipper_at_borrowed_path_unchecked<'a, 'path>(&'a self, path: &'path[u8]) -> Option<ReadZipperTracked<'a, 'path, V, A>> where 'trie: 'a;
 
     //GOAT-TrackedOwnedZippers: This is a proposed feature to create owned variants of zippers, but still
     // track them using the ZipperHead infrastructure.  Creating owned zippers safely is easy to do and
@@ -206,10 +207,12 @@ crate::impl_name_only_debug!(
 );
 
 impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> ZipperCreation<'trie, V, A> for Z where Z: ZipperCreationPriv<'trie, V, A> {
-    fn read_zipper_at_borrowed_path<'a, 'path>(&'a self, path: &'path[u8]) -> Result<ReadZipperTracked<'a, 'path, V, A>, Conflict> where 'trie: 'a {
+    fn read_zipper_at_borrowed_path<'a, 'path>(&'a self, path: &'path[u8]) -> Result<Option<ReadZipperTracked<'a, 'path, V, A>>, Conflict> where 'trie: 'a {
         let zipper_tracker = Some(ZipperTracker::<TrackingRead>::new(self.tracker_paths().clone(), path)?);
         self.with_inner_core_z(|z| {
-            let (root_node, root_val) = z.splitting_borrow_focus();
+            let Some((root_node, root_val)) = z.splitting_borrow_focus() else {
+                return Ok(None);
+            };
 
             //SAFETY: I am effectively taking items bound by `z`'s lifetime and lifting them up to the `'trie`
             // lifetime.  We need to do this because the ZipperHead internally uses a WriteZipper, which must
@@ -221,9 +224,11 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
             Ok(new_zipper)
         })
     }
-    unsafe fn read_zipper_at_borrowed_path_unchecked<'a, 'path>(&'a self, path: &'path[u8]) -> ReadZipperTracked<'a, 'path, V, A> where 'trie: 'a {
+    unsafe fn read_zipper_at_borrowed_path_unchecked<'a, 'path>(&'a self, path: &'path[u8]) -> Option<ReadZipperTracked<'a, 'path, V, A>> where 'trie: 'a {
         self.with_inner_core_z(|z| {
-            let (root_node, root_val) = z.splitting_borrow_focus();
+            let Some((root_node, root_val)) = z.splitting_borrow_focus() else {
+                return None;
+            };
 
             //SAFETY: The user is asserting that the paths won't conflict.
             // See identical code in `read_zipper_at_borrowed_path` for more discussion
@@ -240,11 +245,13 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
             ReadZipperTracked::new_isolated_in(root_node, path, root_val, z.alloc.clone(), zipper_tracker)
         })
     }
-    fn read_zipper_at_path<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Result<ReadZipperTracked<'a, 'static, V, A>, Conflict> where 'trie: 'a {
+    fn read_zipper_at_path<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Result<Option<ReadZipperTracked<'a, 'static, V, A>>, Conflict> where 'trie: 'a {
         let path = path.as_ref();
         let zipper_tracker = ZipperTracker::<TrackingRead>::new(self.tracker_paths().clone(), path)?;
         self.with_inner_core_z(|z| {
-            let (root_node, root_val) = z.splitting_borrow_focus();
+            let Some((root_node, root_val)) = z.splitting_borrow_focus() else {
+                return Ok(None);
+            };
 
             //SAFETY: See identical code in `read_zipper_at_borrowed_path` for more discussion
             let root_node: &'trie TrieNodeODRc<V, A> = unsafe{ core::mem::transmute(root_node) };
@@ -254,10 +261,12 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
             Ok(new_zipper)
         })
     }
-    unsafe fn read_zipper_at_path_unchecked<'a, K: AsRef<[u8]>>(&'a self, path: K) -> ReadZipperTracked<'a, 'static, V, A> where 'trie: 'a {
+    unsafe fn read_zipper_at_path_unchecked<'a, K: AsRef<[u8]>>(&'a self, path: K) -> Option<ReadZipperTracked<'a, 'static, V, A>> where 'trie: 'a {
         let path = path.as_ref();
         self.with_inner_core_z(|z| {
-            let (root_node, root_val) = z.splitting_borrow_focus();
+            let Some((root_node, root_val)) = z.splitting_borrow_focus() else {
+                return None;
+            };
 
             //SAFETY: The user is asserting that the paths won't conflict.
             // See identical code in `read_zipper_at_borrowed_path` for more discussion
@@ -637,7 +646,7 @@ mod tests {
                 let path = vec![b'o', b'u', b't', n as u8];
                 let writer_z = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(path) };
                 let path = vec![b'i', b'n', n as u8];
-                let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path) };
+                let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path).unwrap() };
 
                 zipper_senders[n].send((reader_z, writer_z)).unwrap();
             };
@@ -872,7 +881,7 @@ mod tests {
         map.set_val_at([3, 194, 21, 133], ());
 
         let zh = map.zipper_head();
-        let mut rz = zh.read_zipper_at_borrowed_path(&[3, 194, 21]).unwrap();
+        let mut rz = zh.read_zipper_at_borrowed_path(&[3, 194, 21]).unwrap().unwrap();
         let mut wz = zh.write_zipper_at_exclusive_path(&[3, 194, 22]).unwrap();
 
         assert_eq!(rz.val(), None);
@@ -901,8 +910,8 @@ mod tests {
         map.set_val_at([3, 194, 21, 133], 1004);
 
         let zh = map.zipper_head();
-        let mut rz = zh.read_zipper_at_path(&[3, 194, 21]).unwrap();
-        let rz2 = zh.read_zipper_at_path(&[3, 194, 21, 134]).unwrap();
+        let mut rz = zh.read_zipper_at_path(&[3, 194, 21]).unwrap().unwrap();
+        let rz2 = zh.read_zipper_at_path(&[3, 194, 21, 134]).unwrap().unwrap();
         let mut wz = zh.write_zipper_at_exclusive_path(&[3, 194, 22]).unwrap();
 
         assert_eq!(rz.val(), None);
@@ -973,7 +982,7 @@ mod tests {
         let mut wz = unsafe{ zh.write_zipper_at_exclusive_path_unchecked(b"a") };
         wz.descend_to(b"c");
         wz.set_val(2);
-        let mut rz = wz.into_read_zipper();
+        let mut rz = wz.into_read_zipper().unwrap();
         assert_eq!(rz.path(), b"c");
         assert_eq!(rz.val(), Some(&2));
         rz.reset();
@@ -992,7 +1001,7 @@ mod tests {
         let zh = space.zipper_head();
 
         //Sanity check.  Validate that we see everything the items via a reader
-        let rz1 = zh.read_zipper_at_borrowed_path(b"A:").unwrap();
+        let rz1 = zh.read_zipper_at_borrowed_path(b"A:").unwrap().unwrap();
         assert_eq!(rz1.val_count(), 2);
 
         //Cause the node that supports the reader to be upgraded from a PairNode to a ByteNode
@@ -1001,7 +1010,7 @@ mod tests {
         let _wz3 = zh.write_zipper_at_exclusive_path(b"D:wt").unwrap();
 
         //Check we can re-create a reader, and see all the right stuff
-        let rz2 = zh.read_zipper_at_borrowed_path(b"A:").unwrap();
+        let rz2 = zh.read_zipper_at_borrowed_path(b"A:").unwrap().unwrap();
         assert_eq!(rz2.val_count(), 2);
 
         //Check that our original reader is still valid
@@ -1018,13 +1027,13 @@ mod tests {
         let zh = space.zipper_head();
 
         //Sanity check.  Validate that we see everything the items via a reader
-        let mut rz1 = zh.read_zipper_at_borrowed_path(b"A").unwrap();
+        let mut rz1 = zh.read_zipper_at_borrowed_path(b"A").unwrap().unwrap();
         let rz1_witness = rz1.witness();
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&42));
-        rz1.descend_to(":rd1");
+        rz1.try_descend_to(":rd1");
         assert_eq!(rz1.path_exists(), true);
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&1));
-        assert_eq!(rz1.move_to_path(":rd2"), 3);
+        assert_eq!(rz1.move_to_existing_path(":rd2"), 3);
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&2));
 
         //Cause the node that supports the reader to be upgraded from a PairNode to a ByteNode
@@ -1033,22 +1042,22 @@ mod tests {
         let _wz3 = zh.write_zipper_at_exclusive_path(b"D:wt").unwrap();
 
         //Check we can re-create a reader, and see all the right stuff
-        let mut rz2 = zh.read_zipper_at_borrowed_path(b"A").unwrap();
+        let mut rz2 = zh.read_zipper_at_borrowed_path(b"A").unwrap().unwrap();
         let rz2_witness = rz2.witness();
         assert_eq!(rz2.get_val_with_witness(&rz2_witness), Some(&42));
-        rz2.descend_to(":rd1");
+        rz2.try_descend_to(":rd1");
         assert_eq!(rz2.path_exists(), true);
         assert_eq!(rz2.get_val_with_witness(&rz2_witness), Some(&1));
-        assert_eq!(rz2.move_to_path(":rd2"), 3);
+        assert_eq!(rz2.move_to_existing_path(":rd2"), 3);
         assert_eq!(rz2.get_val_with_witness(&rz2_witness), Some(&2));
 
         //Check that our original reader is still valid
         rz1.reset();
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&42));
-        rz1.descend_to(":rd1");
+        rz1.try_descend_to(":rd1");
         assert_eq!(rz1.path_exists(), true);
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&1));
-        assert_eq!(rz1.move_to_path(":rd2"), 3);
+        assert_eq!(rz1.move_to_existing_path(":rd2"), 3);
         assert_eq!(rz1.get_val_with_witness(&rz1_witness), Some(&2));
     }
 
@@ -1057,7 +1066,7 @@ mod tests {
         let mut map = PathMap::new();
         map.set_val_at(b"path", 42);
         let zh = map.zipper_head();
-        let rz = zh.read_zipper_at_path(b"path").unwrap();
+        let rz = zh.read_zipper_at_path(b"path").unwrap().unwrap();
         let rz_witness = rz.witness();
         let val_ref = rz.get_val_with_witness(&rz_witness).unwrap();
         assert_eq!(*val_ref, 42);
@@ -1082,7 +1091,7 @@ mod tests {
         let zh = map.zipper_head();
 
         // Test *at* the end of a path that exists
-        let mut z = zh.read_zipper_at_path(b"ABCDEFG").unwrap();
+        let mut z = zh.read_zipper_at_path(b"ABCDEFG").unwrap().unwrap();
         assert_eq!(z.val(), Some(&42));
         assert_eq!(z.child_count(), 0);
         assert_eq!(z.child_mask(), ByteMask::EMPTY);
@@ -1090,17 +1099,43 @@ mod tests {
         assert_eq!(z.to_next_sibling_byte(), None);
         assert_eq!(z.ascend_byte(), false);
 
-        // Test creating a zipper at a path that doesn't exist
-        let mut z2 = zh.read_zipper_at_path(b"ABCDEFGH").unwrap();
-        assert_eq!(z2.val(), None);
-        assert_eq!(z2.child_count(), 0);
-        assert_eq!(z2.child_mask(), ByteMask::EMPTY);
-        assert_eq!(z2.to_next_sibling_byte(), None);
-        assert_eq!(z2.ascend_byte(), false);
+        assert!(zh.read_zipper_at_path(b"ABCDEFGH").unwrap().is_none());
+    }
 
-        //Conceptually this should be `false`, but the act of creating the ReadZipper currently creates
-        // the path - which is incorrect behavior and should be fixed!
-        assert_eq!(z2.path_exists(), false);
+    #[test]
+    fn missing_read_root_releases_its_lock() {
+        let mut map = PathMap::new();
+        map.insert(b"common/known", 42);
+        let head = map.zipper_head();
+        let missing = b"common/missing";
+
+        assert!(head.read_zipper_at_path(missing).unwrap().is_none());
+        assert!(head.read_zipper_at_borrowed_path(missing).unwrap().is_none());
+        let writer = head.write_zipper_at_exclusive_path(b"common/").unwrap();
+        assert!(head.read_zipper_at_path(missing).is_err());
+        drop(writer);
+        drop(head);
+
+        assert!(!map.path_exists_at(missing));
+        assert_eq!(map.val_at(b"common/known"), Some(&42));
+    }
+
+    #[test]
+    fn missing_focus_returns_the_original_writer() {
+        let mut map = PathMap::new();
+        map.insert(b"prefix/known", 1);
+
+        let head = map.zipper_head();
+        let mut writer = head.write_zipper_at_exclusive_path(b"prefix/").unwrap();
+        writer.descend_to(b"new");
+        let mut writer = writer.into_read_zipper().err().expect("missing focus");
+        assert_eq!(writer.origin_path(), b"prefix/new");
+        assert!(head.read_zipper_at_path(b"prefix/known").is_err());
+        writer.set_val(2);
+
+        let reader = writer.into_read_zipper().unwrap();
+        assert_eq!(reader.origin_path(), b"prefix/new");
+        assert_eq!(reader.val(), Some(&2));
     }
 
     /// This test ensures that a ReadZipper isn't invalidated by creating another ReadZipper at an
@@ -1113,7 +1148,7 @@ mod tests {
         let zh = map.zipper_head();
 
         // Create a zipper and test to make sure it behaves properly
-        let mut z = zh.read_zipper_at_path(b"A").unwrap();
+        let mut z = zh.read_zipper_at_path(b"A").unwrap().unwrap();
         assert_eq!(z.val(), Some(&24));
         assert_eq!(z.to_next_sibling_byte(), None);
         z.descend_until();
@@ -1123,7 +1158,7 @@ mod tests {
         assert_eq!(z.to_next_sibling_byte(), None);
 
         // Create a second zipper and ensure it's valid
-        let mut z2 = zh.read_zipper_at_path(z.origin_path()).unwrap();
+        let mut z2 = zh.read_zipper_at_path(z.origin_path()).unwrap().unwrap();
         assert_eq!(z2.path(), b"");
         assert_eq!(z2.origin_path(), b"ABCDEFG");
         assert_eq!(z2.val(), Some(&42));
@@ -1150,7 +1185,7 @@ mod tests {
         let zh = space.zipper_head();
 
         //Sanity check.  Validate that we see everything the items via a reader
-        let rz1 = zh.read_zipper_at_borrowed_path(b"A:read_path_that_is_long_enough_to_spill_past_a_single_node").unwrap();
+        let rz1 = zh.read_zipper_at_borrowed_path(b"A:read_path_that_is_long_enough_to_spill_past_a_single_node").unwrap().unwrap();
         assert_eq!(rz1.val_count(), 2);
 
         //Cause the node that supports the reader to be upgraded from a PairNode to a ByteNode
@@ -1159,7 +1194,7 @@ mod tests {
         let _wz3 = zh.write_zipper_at_exclusive_path(b"D:wt").unwrap();
 
         //Check we can re-create a reader, and see all the right stuff
-        let rz2 = zh.read_zipper_at_borrowed_path(b"A:read_path_that_is_long_enough_to_spill_past_a_single_node").unwrap();
+        let rz2 = zh.read_zipper_at_borrowed_path(b"A:read_path_that_is_long_enough_to_spill_past_a_single_node").unwrap().unwrap();
         assert_eq!(rz2.val_count(), 2);
 
         //Check that our original reader is still valid
@@ -1177,7 +1212,7 @@ mod tests {
         let zh = space_wz.zipper_head();
 
         //Sanity check.  Validate that we see everything the items via a reader
-        let rz1 = zh.read_zipper_at_borrowed_path(b"A:").unwrap();
+        let rz1 = zh.read_zipper_at_borrowed_path(b"A:").unwrap().unwrap();
         assert_eq!(rz1.val_count(), 2);
 
         //Cause the node that supports the reader to be upgraded from a PairNode to a ByteNode
@@ -1186,7 +1221,7 @@ mod tests {
         let _wz3 = zh.write_zipper_at_exclusive_path(b"D:wt").unwrap();
 
         //Check we can re-create a reader, and see all the right stuff
-        let rz2 = zh.read_zipper_at_borrowed_path(b"A:").unwrap();
+        let rz2 = zh.read_zipper_at_borrowed_path(b"A:").unwrap().unwrap();
         assert_eq!(rz2.val_count(), 2);
 
         //Check that our original reader is still valid
@@ -1219,7 +1254,7 @@ mod tests {
         let mut map: PathMap<()> = PathMap::new();
         map.create_path(&[1, 255, 0]);
         let zh = map.zipper_head();
-        let _rz = zh.read_zipper_at_path(&[1, 255, 0]).unwrap();
+        let _rz = zh.read_zipper_at_path(&[1, 255, 0]).unwrap().unwrap();
     }
 
     #[test]
@@ -1512,7 +1547,7 @@ mod tests {
         zh.cleanup_write_zipper(wz);
 
         //Make sure we cleaned up the dangling path, but nothing else
-        let mut rz = zh.read_zipper_at_borrowed_path(b"a_path_").unwrap();
+        let mut rz = zh.read_zipper_at_borrowed_path(b"a_path_").unwrap().unwrap();
         assert!(rz.descend_until());
         assert_eq!(rz.path(), b"to_somewhere");
         drop(rz);
@@ -1520,7 +1555,7 @@ mod tests {
         //Now make sure we don't accidentally clean up a path with the wz on top of an existing path
         let wz = zh.write_zipper_at_exclusive_path("a_path_to_").unwrap();
         zh.cleanup_write_zipper(wz);
-        let mut rz = zh.read_zipper_at_borrowed_path(b"a_path_").unwrap();
+        let mut rz = zh.read_zipper_at_borrowed_path(b"a_path_").unwrap().unwrap();
         assert_eq!(rz.path(), b"");
         assert!(rz.descend_until());
         assert_eq!(rz.path(), b"to_somewhere");
@@ -1542,7 +1577,7 @@ mod tests {
         zh.cleanup_write_zipper(wz);
 
         //Validate that the value is where we think it is
-        let rz = zh.read_zipper_at_borrowed_path(&[2, 199, 116, 114, 105, 103, 103, 101, 114, 193, 120]).unwrap();
+        let rz = zh.read_zipper_at_borrowed_path(&[2, 199, 116, 114, 105, 103, 103, 101, 114, 193, 120]).unwrap().unwrap();
         assert_eq!(rz.path_exists(), true);
         assert_eq!(rz.is_val(), true);
         assert_eq!(rz.child_count(), 0);
@@ -1555,10 +1590,7 @@ mod tests {
         zh.cleanup_write_zipper(wz);
 
         //Validate that the value is gone
-        let rz = zh.read_zipper_at_borrowed_path(&[2, 199, 116, 114, 105, 103, 103, 101, 114, 193, 120]).unwrap();
-        assert_eq!(rz.path_exists(), false);
-        assert_eq!(rz.is_val(), false);
-        drop(rz);
+        assert!(zh.read_zipper_at_borrowed_path(&[2, 199, 116, 114, 105, 103, 103, 101, 114, 193, 120]).unwrap().is_none());
     }
 
     #[test]
@@ -1567,14 +1599,14 @@ mod tests {
         map.set_val_at(&[0u8], 1);
         map.set_val_at(&[0u8, 0, 1], 2);
         map.write_zipper_at_path(&[0u8, 0]).remove_branches(false);
-        assert!(map.read_zipper_at_path(&[0u8, 0]).path_exists());
+        assert!(map.read_zipper_at_path(&[0u8, 0]).unwrap().path_exists());
 
         let zh = map.zipper_head();
         let wz = zh.write_zipper_at_exclusive_path(&[0u8, 0]).unwrap();
         zh.cleanup_write_zipper(wz);
 
-        assert!(!zh.read_zipper_at_path(&[0u8, 0]).unwrap().path_exists());
-        assert_eq!(zh.read_zipper_at_path(&[0u8]).unwrap().val(), Some(&1));
+        assert!(zh.read_zipper_at_path(&[0u8, 0]).unwrap().is_none());
+        assert_eq!(zh.read_zipper_at_path(&[0u8]).unwrap().unwrap().val(), Some(&1));
     }
 
     /// A ZipperHead turns the parent node into a CellByteNode; joining a list node with it must not
@@ -1607,10 +1639,8 @@ mod tests {
         {
             let mut w1 = zh.write_zipper_at_exclusive_path(&[0x11u8]).unwrap();
             //Not in the trie, so it used to hold the root node, which the next writer then copied
-            let r0 = zh.read_zipper_at_path(&[0x22u8, 0, 0]).unwrap();
+            assert!(zh.read_zipper_at_path([0x22, 0, 0]).unwrap().is_none());
             let w0 = zh.write_zipper_at_exclusive_path(&[0u8]).unwrap();
-            assert!(!r0.path_exists());
-            drop(r0);
             w1.set_val(5);
             drop(w0);
             drop(w1);
@@ -1629,7 +1659,7 @@ mod tests {
         let zh = map.into_zipper_head([]);
         let mut other_writer = zh.write_zipper_at_exclusive_path([0x11]).unwrap();
 
-        let reader = zh.read_zipper_at_borrowed_path(&[0x22]).unwrap();
+        let reader = zh.read_zipper_at_borrowed_path(&[0x22]).unwrap().unwrap();
         assert!(reader.path_exists());
         assert!(reader.is_val());
         assert_eq!(reader.val(), Some(&22));
@@ -1646,17 +1676,13 @@ mod tests {
         drop(writer);
         assert_eq!(*held_value, 22);
 
-        let prefix = zh.read_zipper_at_borrowed_path(&[0x44]).unwrap();
+        let prefix = zh.read_zipper_at_borrowed_path(&[0x44]).unwrap().unwrap();
         assert!(prefix.path_exists());
         assert!(!prefix.is_val());
         assert_eq!(prefix.val_at([0x55]), Some(&55));
         drop(prefix);
 
-        let missing = zh.read_zipper_at_borrowed_path(&[0xee, 0x00]).unwrap();
-        assert!(!missing.path_exists());
-        assert!(!missing.is_val());
-        assert_eq!(missing.child_count(), 0);
-        drop(missing);
+        assert!(zh.read_zipper_at_borrowed_path(&[0xee, 0x00]).unwrap().is_none());
 
         other_writer.set_val(11);
     }
@@ -1671,7 +1697,7 @@ mod tests {
         map.set_val_at([], original.clone());
         let head = map.zipper_head();
 
-        let reader = head.read_zipper_at_path([]).unwrap();
+        let reader = head.read_zipper_at_path([]).unwrap().unwrap();
         let witness = reader.witness();
         assert_eq!(reader.get_val_with_witness(&witness).map(|v| v.as_str()), Some("old"));
         drop(reader);
@@ -1692,17 +1718,18 @@ mod tests {
         for p in [&[1u8, 2, 1][..], &[1, 2, 1, 0], &[1, 3], &[0]] { map.set_val_at(p, 7); }
         let zh = map.zipper_head();
         for path in [&[][..], &[1u8], &[1u8, 2], &[9u8]] {
-            let mut rz = zh.read_zipper_at_path(path).unwrap();
+            let Some(mut rz) = zh.read_zipper_at_path(path).unwrap() else {
+                assert_eq!(path, &[9]);
+                continue;
+            };
             for step in [&[][..], &[2u8], &[2u8, 1]] {
                 rz.reset();
-                rz.descend_to(step);
+                rz.try_descend_to(step);
                 let tr = rz.get_trie_ref();
                 assert_eq!(tr.val(), rz.val(), "{path:?} {step:?}");
                 assert_eq!(tr.child_mask(), rz.child_mask(), "{path:?} {step:?}");
                 let _ = rz.get_focus();
                 let fork = rz.fork_read_zipper();
-                assert_eq!(fork.is_some(), rz.path_exists(), "{path:?} {step:?}");
-                let Some(fork) = fork else { continue };
                 assert_eq!(fork.get_trie_ref().val(), rz.val(), "{path:?} {step:?}");
                 assert_eq!(fork.trie_ref_at_path(&[0u8]).val(), rz.val_at(&[0u8]), "{path:?} {step:?}");
             }

@@ -34,7 +34,7 @@ use pathmap::utils::ByteMask;
 use pathmap::zipper::*;
 
 use crate::harness::{
-    check_zipper, dump, dump_fork, fingerprint, hex_path, show_bool, show_byte_opt, show_status, show_val,
+    check_zipper, dump, dump_fork, dump_optional_fork, fingerprint, hex_path, show_bool, show_byte_opt, show_status, show_val,
     Dec, MAX_STEPS,
 };
 
@@ -44,7 +44,7 @@ use core::fmt::Write as _;
 /// `PrunedModel.Fuzz.nops` and `PRUNED_NOPS` in `lean/input_format.py`.  Keep
 /// operation IDs permanently assigned: an input decodes with the count its
 /// header records, never with this one.
-pub const NOPS: usize = 54;
+pub const NOPS: usize = 56;
 /// Selector count for inputs with no header -- every input written before the
 /// header existed, including `lean/pruned-corpus/`.
 pub const LEGACY_NOPS: usize = 54;
@@ -164,7 +164,7 @@ pub fn decode_header(d: &mut Dec) -> Option<(PathMap<u64>, PathMap<u64>, Vec<u8>
     // `clampToExisting` is the same computation over the model.
     let mut root1: Vec<u8> = Vec::new();
     for j in 1..=raw.len() {
-        if m1.read_zipper_at_path(&raw[..j]).path_exists() {
+        if m1.path_exists_at(&raw[..j]) {
             root1 = raw[..j].to_vec();
         } else {
             break;
@@ -188,8 +188,8 @@ pub fn run(bytes: &[u8], check: bool) -> String {
         // `to_next_k_path`, whose `path_len()` underflows before the path buffer
         // is prepared.  Use the owned-path constructor so that known bug does
         // not abort every run.
-        let mut rz = map1.read_zipper_at_path(&root1);
-        run_ops(&mut d, &mut out, &mut map0, &mut rz, &root1, check);
+        let mut rz = map1.read_zipper_at_path(&root1).expect("clamped read root");
+        run_ops(&mut d, &mut out, &mut map0, &mut rz, &root1, check, &map1);
     }
     // The check needs the whole map, which the live write zipper holds, so it
     // runs here rather than per step.  Localising a leak to one operation is the
@@ -227,6 +227,7 @@ pub fn run_ops(
     rz: &mut ReadZipperUntracked<'_, '_, u64>,
     root1: &[u8],
     check: bool,
+    read_map: &PathMap<u64>,
 ) {
     let mut wz = map0.write_zipper();
     let root0: &[u8] = &[];
@@ -251,13 +252,13 @@ pub fn run_ops(
             0 => {
                 let t = get!(d.modn(2));
                 let p = get!(d.path(6));
-                tgt!(t, wz, *rz, z, z.descend_to(&p));
+                if t == 0 { wz.descend_to(&p); } else { rz.descend_to_existing(&p); }
                 ("descend_to", hex_path(&p))
             }
             1 => {
                 let t = get!(d.modn(2));
                 let b = get!(d.path_byte());
-                tgt!(t, wz, *rz, z, z.descend_to_byte(b));
+                if t == 0 { wz.descend_to_byte(b); } else { rz.descend_to_existing_byte(b); }
                 ("descend_to_byte", format!("{b:02x}"))
             }
             2 => {
@@ -365,7 +366,7 @@ pub fn run_ops(
             18 => {
                 let t = get!(d.modn(2));
                 let p = get!(d.path(6));
-                let n = tgt!(t, wz, *rz, z, z.move_to_path(&p));
+                let n = if t == 0 { wz.move_to_path(&p) } else { rz.move_to_existing_path(&p) };
                 ("move_to_path", format!("{n}"))
             }
             19 => {
@@ -395,7 +396,7 @@ pub fn run_ops(
             23 => {
                 let t = get!(d.modn(2));
                 let p = get!(d.path(6));
-                let r = tgt!(t, wz, *rz, z, z.descend_to_check(&p));
+                let r = if t == 0 { wz.descend_to_check(&p) } else { rz.try_descend_to(&p) };
                 ("descend_to_check", show_bool(r).to_string())
             }
             24 => {
@@ -415,7 +416,7 @@ pub fn run_ops(
             }
             26 => {
                 let t = get!(d.modn(2));
-                let s = if t == 0 { dump_fork(&wz) } else { dump_fork(&*rz) };
+                let s = if t == 0 { dump_optional_fork(wz.fork_read_zipper()) } else { dump_fork(&*rz) };
                 ("dump", s)
             }
             27 => {
@@ -606,15 +607,28 @@ pub fn run_ops(
             53 => {
                 let p = get!(d.path(6));
                 // `meet_2` takes two sources; the second is the first moved to `p`.
-                let mut b = rz.clone();
-                b.descend_to(&p);
+                let b = rz.trie_ref_at_path(&p);
                 ("meet_2", show_status(wz.meet_2(&*rz, &b)).to_string())
+            }
+            54 => {
+                let path = get!(d.path(6));
+                ("read_root_exists", show_bool(read_map.read_zipper_at_path(&path).is_some()).to_string())
+            }
+            55 => {
+                let index = get!(d.modn(8));
+                let child = rz.child_mask().iter().nth(index);
+                if let Some(byte) = child {
+                    // SAFETY: The byte was selected from the same focus's child mask.
+                    unsafe { rz.descend_to_byte_unchecked(byte) };
+                }
+                ("descend_to_byte_unchecked", show_byte_opt(child))
             }
             _ => ("nop", "-".to_string()),
         };
         if check {
             check_zipper(&wz, "write zipper", root0);
             check_zipper(rz, "read zipper", root1);
+            assert!(rz.path_exists(), "read zipper left its trie");
         }
         let _ = writeln!(
             out,
@@ -643,10 +657,11 @@ mod input_format_tests {
     // a known leak (PRUNED_FINDINGS.md #1) that `--check` asserts against.
 
     #[test]
-    fn headerless_inputs_decode_as_the_current_header() {
-        assert_eq!(LEGACY_NOPS, NOPS, "a new op needs a legacy count of its own");
+    fn headerless_inputs_decode_as_the_legacy_header() {
+        assert_eq!(LEGACY_NOPS, 54, "legacy op count must stay fixed");
         let p = payload();
-        let mut h = input_header();
+        let mut h = PRUNED_MAGIC.to_vec();
+        h.extend_from_slice(&(LEGACY_NOPS as u16).to_le_bytes());
         h.extend_from_slice(&p);
         assert_eq!(run(&h, false), run(&p, false));
     }

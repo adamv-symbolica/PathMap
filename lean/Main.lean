@@ -73,7 +73,7 @@ def hexDecode (s : String) : Option ByteArray :=
     go cs ByteArray.empty
 
 /-- The resident command loop. -/
-partial def serve (act : Bool) : IO Unit := do
+partial def serve (act grounded : Bool) : IO Unit := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   let rec loop : IO Unit := do
@@ -89,7 +89,7 @@ partial def serve (act : Bool) : IO Unit := do
           -- "Why there is no in-process timeout here" above.
           match ms.toNat?, hexDecode (String.intercalate " " rest) with
           | some _, some bytes => do
-              for line in Fuzz.run bytes 256 act do
+              for line in Fuzz.run bytes 256 act grounded do
                 stdout.putStrLn line
               pure "!DONE"
           | _, _ => pure "!PANIC bad run-input arguments"
@@ -101,11 +101,12 @@ partial def serve (act : Bool) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let act := args.contains "--act"
+  let grounded := !args.contains "--floating"
   if args.contains "--server" then
-    return ← serve act
-  let files := args.filter (fun a => a != "--act" && a != "--server")
+    return ← serve act grounded
+  let files := args.filter (fun a => a != "--act" && a != "--server" && a != "--floating")
   let bytes ← match files with
     | [] => (← IO.getStdin).readBinToEnd
     | path :: _ => IO.FS.readBinFile path
-  for line in Fuzz.run bytes 256 act do
+  for line in Fuzz.run bytes 256 act grounded do
     IO.println line

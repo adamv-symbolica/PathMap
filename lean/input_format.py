@@ -3,7 +3,7 @@
 WIRE_MAGIC = b"PMFUZZ\x01\x00"
 LEGACY_NOPS = 56
 # Keep in sync with NOPS in differential/src/harness.rs.
-NOPS = 75
+NOPS = 77
 HEADER_SIZE = len(WIRE_MAGIC) + 2
 
 
@@ -29,7 +29,7 @@ def versioned_input(blob, magic=WIRE_MAGIC, legacy=LEGACY_NOPS):
 PRUNED_MAGIC = b"PMPRUN\x01\x00"
 PRUNED_LEGACY_NOPS = 54
 # Keep in sync with NOPS in differential/src/pruned.rs.
-PRUNED_NOPS = 54
+PRUNED_NOPS = 56
 
 
 def pruned_input_header(count=PRUNED_NOPS):

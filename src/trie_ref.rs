@@ -331,12 +331,13 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for TrieRef
     }
 }
 
-impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for TrieRefBorrowed<'_, V, A> {
-    type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
+impl<V: Clone + Send + Sync + Unpin, A: Allocator> TrieRefBorrowed<'_, V, A> {
+    /// Borrows a read zipper at the current focus, if it exists.
+    pub fn fork_read_zipper<'a>(&'a self) -> Option<ReadZipperUntracked<'a, 'a, V, A>> {
+        if !self.path_exists() { return None; }
         let focus_node = self.focus_node?;
         let core_z = read_zipper_core::ReadZipperCore::new_with_node_and_path_internal_in(OwnedOrBorrowed::Borrowed(focus_node), self.node_key(), 0, self.val(), self.alloc.clone());
-        Some(Self::ReadZipperT::new_forked_with_inner_zipper(core_z))
+        Some(ReadZipperUntracked::new_forked_with_inner_zipper(core_z))
     }
 }
 
@@ -673,12 +674,13 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for TrieRef
     }
 }
 
-impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for TrieRefOwned<V, A> {
-    type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
+impl<V: Clone + Send + Sync + Unpin, A: Allocator> TrieRefOwned<V, A> {
+    /// Borrows a read zipper at the current focus, if it exists.
+    pub fn fork_read_zipper<'a>(&'a self) -> Option<ReadZipperUntracked<'a, 'a, V, A>> {
+        if !self.path_exists() { return None; }
         let focus_node = self.focus_node.as_ref()?;
         let core_z = read_zipper_core::ReadZipperCore::new_with_node_and_path_internal_in(OwnedOrBorrowed::Borrowed(focus_node), self.node_key(), 0, self.val(), self.alloc.clone());
-        Some(Self::ReadZipperT::new_forked_with_inner_zipper(core_z))
+        Some(ReadZipperUntracked::new_forked_with_inner_zipper(core_z))
     }
 }
 
@@ -872,9 +874,9 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for TrieRef
     }
 }
 
-impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for TrieRef<'_, V, A> {
-    type ReadZipperT<'a> = ReadZipperUntracked<'a, 'a, V, A> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> {
+impl<V: Clone + Send + Sync + Unpin, A: Allocator> TrieRef<'_, V, A> {
+    /// Borrows a read zipper at the current focus, if it exists.
+    pub fn fork_read_zipper<'a>(&'a self) -> Option<ReadZipperUntracked<'a, 'a, V, A>> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.fork_read_zipper(),
             TrieRef::Owned(trie_ref) => trie_ref.fork_read_zipper(),
@@ -1105,7 +1107,7 @@ mod tests {
         let trie_ref = btm.trie_ref_at_path(b"r");
         let mut z = trie_ref.fork_read_zipper().expect("focus path exists");
         assert_eq!(z.val_count(), 9);
-        z.descend_to(b"om");
+        z.try_descend_to(b"om");
         assert_eq!(z.val_count(), 5);
         assert_eq!(z.path(), b"om");
         assert_eq!(z.origin_path(), b"om");
@@ -1120,7 +1122,7 @@ mod tests {
         let mut map = PathMap::<usize>::new();
         map.set_val_at(b"path", 42);
         let zh = map.zipper_head();
-        let rz = zh.read_zipper_at_borrowed_path(b"path").unwrap();
+        let rz = zh.read_zipper_at_borrowed_path(b"path").unwrap().unwrap();
         let tr = rz.trie_ref_at_path(b"");
         assert_eq!(tr.val(), Some(&42));
 
@@ -1136,11 +1138,11 @@ mod tests {
         drop(wz);
 
         //Ensure the TrieRef didn't interfere with new ReadZippers created from the ZipperHead
-        let rz = zh.read_zipper_at_path(b"path").unwrap();
+        let rz = zh.read_zipper_at_path(b"path").unwrap().unwrap();
         assert_eq!(rz.val(), Some(&24));
         drop(rz);
-        let mut rz = zh.read_zipper_at_path(b"").unwrap();
-        rz.descend_to(b"path");
+        let mut rz = zh.read_zipper_at_path(b"").unwrap().unwrap();
+        rz.try_descend_to(b"path");
         assert_eq!(rz.path_exists(), true);
         assert_eq!(rz.val(), Some(&24));
         drop(rz);
@@ -1283,9 +1285,9 @@ mod tests {
 
         //Read zipper descended to the value-bearing location
         let mut rz = map.read_zipper();
-        rz.descend_to(&[0u8]);
+        rz.try_descend_to(&[0u8]);
         assert_eq!(rz.val(), Some(&7));
-        assert!({ let mut z = rz.fork_read_zipper().expect("focus path exists"); z.descend_to(&[3u8]); z.path_exists() });
+        assert!(rz.fork_read_zipper().try_descend_to([3]));
         assert_eq!(rz.val_at(&[3u8]), None);
         assert_eq!(rz.get_val_at(&[3u8]), None);
         assert_eq!(rz.val_at(&[3u8, 9]), None);
@@ -1316,7 +1318,7 @@ mod tests {
         map.set_val_at(&[0u8, 3], 8);
         map.set_val_at(&[0u8, 3, 1], 9);
         let mut rz = map.read_zipper();
-        rz.descend_to(&[0u8]);
+        rz.try_descend_to(&[0u8]);
         assert_eq!(rz.val_at(&[3u8]), Some(&8));
         assert_eq!(rz.val_at(&[3u8, 1]), Some(&9));
         assert_eq!(map.trie_ref_at_path(&[0u8]).val_at(&[3u8]), Some(&8));
@@ -1460,17 +1462,17 @@ mod tests {
         map.set_val_at(&[1u8], 6);
         for (focus, rest) in [(10usize, 60usize), (30, 40), (47, 23), (69, 1)] {
             let mut rz = map.read_zipper();
-            rz.descend_to(&vec![0u8; focus]);
+            rz.try_descend_to(&vec![0u8; focus]);
             assert_eq!(rz.val_at(&vec![0u8; rest]), Some(&5), "{focus}+{rest}");
             assert_eq!(rz.trie_ref_at_path(&vec![0u8; rest]).val(), Some(&5), "{focus}+{rest}");
             assert_eq!(rz.val_at(&vec![0u8; rest + 1]), None, "{focus}+{rest}");
         }
         //A focus far below anything in the trie
-        let mut rz = map.read_zipper();
-        rz.descend_to(&[7u8; 60]);
-        assert_eq!(rz.val_at(&[1u8]), None);
-        assert_eq!(rz.val_at(&[7u8; 60]), None);
-        assert!(!rz.trie_ref_at_path(&[1u8]).path_exists());
+        let rz = map.read_zipper();
+        let absent = rz.trie_ref_at_path([7; 60]);
+        assert_eq!(absent.val_at([1]), None);
+        assert_eq!(absent.val_at([7; 60]), None);
+        assert!(!absent.path_exists());
     }
 
     /// `is_shared` where the focus is the empty sentinel node
@@ -1532,7 +1534,7 @@ mod tests {
         for k in keys.iter() {
             for focus in 0..=k.len() {
                 let mut rz = map.read_zipper();
-                rz.descend_to(&k[..focus]);
+                rz.try_descend_to(&k[..focus]);
                 for rest in rest_lengths(k.len() - focus) {
                     let mut path = k[focus..].iter().copied().take(rest).collect::<Vec<u8>>();
                     while path.len() < rest { path.push(7); }

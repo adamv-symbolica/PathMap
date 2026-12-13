@@ -22,6 +22,8 @@ pub struct DependentProductZipperG<'trie, PrimaryZ, SecondaryZ, V, C, F>
         V: Clone + Send + Sync,
 {
     factor_paths: Vec<usize>,
+    path: Vec<u8>,
+    root_len: usize,
     primary: PrimaryZ,
     secondary: Vec<SecondaryZ>,
     enroll_payload: Option<C>,
@@ -35,19 +37,28 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         PrimaryZ: ZipperMoving + ZipperPath,
         SecondaryZ: ZipperMoving,
 {
-    /// Creates a new `DependentProductZipperG` from the provided enroll function
+    /// Creates a new `DependentProductZipperG` from the provided enroll function.
+    ///
+    /// The callback runs on arrival at a stitch point, including at construction
+    /// or reset if the primary starts at a leaf. It must eventually return `None`
+    /// or a factor with children when offered consecutive zero-length factors.
+    /// A failed exact descent restores the focus and retains changes to the payload.
     pub fn new_enroll(primary: PrimaryZ, enroll_payload: C, enroll: F) -> Self
         where
-            PrimaryZ: ZipperValues<V>
+            PrimaryZ: ZipperAbsolutePath + ZipperValues<V>
     {
-        Self {
+        let mut zipper = Self {
             factor_paths: Vec::new(),
+            path: primary.origin_path().to_vec(),
+            root_len: primary.root_prefix_path().len(),
             primary: primary,
             secondary: vec![],
             enroll_payload: Some(enroll_payload),
             enroll,
             _marker: core::marker::PhantomData,
-        }
+        };
+        zipper.enter_factors();
+        zipper
     }
 
     /// Returns the index of the factor containing the `DependentProductZipperG` focus
@@ -71,15 +82,14 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         Some(factor)
     }
 
-    /// Returns a slice of the path indices that represent the end-points of the portion of the path from each
-    /// factor
+    /// Returns the offsets in [path](ZipperPath::path) where the entered secondary factors start.
     ///
-    /// The returned slice will have a length of [`focus_factor`](Self::focus_factor), so the factor
-    /// containing the current focus has will not be included.
+    /// At a stitch point a following factor may start at the current depth, while
+    /// [`focus_factor`](Self::focus_factor) still identifies the factor supplying the value.
+    /// Multiple zero-length factors can share an offset.
     ///
-    /// Indices will be offsets into the buffer returned by [path](ZipperPath::path).  To get an offset into
-    /// [origin_path](ZipperAbsolutePath::origin_path), add the length of the prefix path from
-    /// [root_prefix_path](ZipperAbsolutePath::root_prefix_path).
+    /// Add the length of [`root_prefix_path`](ZipperAbsolutePath::root_prefix_path)
+    /// to convert these to offsets in [`origin_path`](ZipperAbsolutePath::origin_path).
     pub fn path_indices(&self) -> &[usize] {
         &self.factor_paths
     }
@@ -106,22 +116,18 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         exited
     }
 
-    /// Enter factors at current location if we're on the end of the factor's path
-    fn enter_factors(&mut self) -> bool {
-        let len = self.depth();
-        // enter the next factor if we can
-        let mut entered = false;
-        if self.is_path_end() {
-            // this clone is hideous, but I don't remember how to get rid of it
-            let (payload, ret) = self.enroll.clone()(self.enroll_payload.take().unwrap(), self.path() as _, self.secondary.len());
-            let _ = self.enroll_payload.insert(payload);
-            if let Some(nz) = ret {
-                self.factor_paths.push(len);
-                self.secondary.push(nz);
-                entered = true;
-            }
+    // Leave the next factor active whenever a caller can observe a stitch point.
+    fn enter_factors(&mut self) {
+        while self.is_path_end() {
+            let index = self.secondary.len();
+            let (payload, next) = self.enroll.clone()(
+                self.enroll_payload.take().unwrap(), self.path(), index,
+            );
+            self.enroll_payload = Some(payload);
+            let Some(next) = next else { break };
+            self.factor_paths.push(self.depth());
+            self.secondary.push(next);
         }
-        entered
     }
 
     /// A combination between `ascend_until` and `ascend_until_branch`.
@@ -130,31 +136,34 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         let mut plen = self.depth();
         let mut ascended = 0;
         loop {
+            if plen == 0 {
+                return ascended;
+            }
             while self.factor_paths.last() == Some(&plen) {
                 self.factor_paths.pop();
                 self.secondary.pop();
             }
             if let Some(idx) = self.factor_idx(false) {
                 let zipper = &mut self.secondary[idx];
-                //The inner zipper reports how far it moved, so the primary can be brought along
-                //without measuring its path before and after
                 let delta = if allow_stop_on_val {
                     zipper.ascend_until()
                 } else {
                     zipper.ascend_until_branch()
                 };
                 plen -= delta;
-                self.primary.ascend(delta);
+                self.path.truncate(self.path.len() - delta);
                 ascended += delta;
                 if delta > 0 && (self.child_count() != 1 || (allow_stop_on_val && self.is_val())) {
                     return ascended;
                 }
             } else {
-                return ascended + if allow_stop_on_val {
+                let delta = if allow_stop_on_val {
                     self.primary.ascend_until()
                 } else {
                     self.primary.ascend_until_branch()
                 };
+                self.path.truncate(self.path.len() - delta);
+                return ascended + delta;
             }
         }
     }
@@ -171,10 +180,11 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         } else {
             child_mask.prev_bit(byte)
         }) else {
-            self.descend_to_byte(byte);
+            self.descend_to_existing_byte(byte);
             return None;
         };
-        self.descend_to_byte(sibling_byte);
+        // SAFETY: The sibling came from the current focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(sibling_byte) };
         Some(sibling_byte)
     }
 }
@@ -186,8 +196,8 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         PrimaryZ: ZipperAbsolutePath,
         SecondaryZ: ZipperMoving,
 {
-    fn origin_path(&self) -> &[u8] { self.primary.origin_path() }
-    fn root_prefix_path(&self) -> &[u8] { self.primary.root_prefix_path() }
+    fn origin_path(&self) -> &[u8] { &self.path }
+    fn root_prefix_path(&self) -> &[u8] { &self.path[..self.root_len] }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8], usize) -> (C, Option<SecondaryZ>)> ZipperConcrete
@@ -220,9 +230,18 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         PrimaryZ: ZipperMoving + ZipperPath + ZipperPathBuffer,
         SecondaryZ: ZipperMoving + ZipperPathBuffer,
 {
-    unsafe fn origin_path_assert_len(&self, len: usize) -> &[u8] { unsafe{ self.primary.origin_path_assert_len(len) } }
-    fn prepare_buffers(&mut self) { self.primary.prepare_buffers() }
-    fn reserve_buffers(&mut self, path_len: usize, stack_depth: usize) { self.primary.reserve_buffers(path_len, stack_depth) }
+    unsafe fn origin_path_assert_len(&self, len: usize) -> &[u8] {
+        assert!(len <= self.path.capacity());
+        // SAFETY: The caller guarantees the requested bytes were initialized.
+        unsafe { core::slice::from_raw_parts(self.path.as_ptr(), len) }
+    }
+    fn prepare_buffers(&mut self) {
+        self.primary.prepare_buffers();
+    }
+    fn reserve_buffers(&mut self, path_len: usize, stack_depth: usize) {
+        self.path.reserve(path_len.saturating_sub(self.path.len()));
+        self.primary.reserve_buffers(0, stack_depth);
+    }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8], usize) -> (C, Option<SecondaryZ>)> ZipperValues<V>
@@ -346,16 +365,18 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
 {
     #[inline]
     fn depth(&self) -> usize {
-        self.primary.depth()
+        self.path.len() - self.root_len
     }
     #[inline]
     fn focus_byte(&self) -> Option<u8> {
-        self.primary.focus_byte()
+        self.path.last().copied()
     }
     fn reset(&mut self) {
         self.factor_paths.clear();
         self.secondary.clear();
         self.primary.reset();
+        self.path.truncate(self.root_len);
+        self.enter_factors();
     }
     fn val_count(&self) -> usize {
         unimplemented!("method will probably get removed")
@@ -363,45 +384,27 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
         let mut path = path.as_ref();
         let mut descended = 0;
-        'descend: while !path.is_empty() {
-            self.enter_factors();
-            let good;
-            if let Some(idx) = self.factor_idx(false) {
-                good = self.secondary[idx].descend_to_existing(path);
-                self.primary.descend_to(&path[..good]);
+        while !path.is_empty() {
+            let good = if let Some(idx) = self.factor_idx(false) {
+                self.secondary[idx].descend_to_existing(path)
             } else {
-                good = self.primary.descend_to_existing(path);
+                self.primary.descend_to_existing(path)
             };
             if good == 0 {
-                break 'descend;
+                break;
             }
+            self.path.extend_from_slice(&path[..good]);
             descended += good;
             path = &path[good..];
+            self.enter_factors();
         }
-        self.enter_factors();
         descended
-    }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
-        let path = path.as_ref();
-        let good = self.descend_to_existing(path);
-        if good == path.len() {
-            return
-        }
-        let rest = &path[good..];
-        if let Some(idx) = self.factor_idx(false) {
-            self.secondary[idx].descend_to(rest);
-        }
-
-        self.primary.descend_to(rest);
-    }
-    #[inline]
-    fn descend_to_byte(&mut self, k: u8) {
-        self.descend_to([k])
     }
     fn descend_indexed_byte(&mut self, child_idx: usize) -> Option<u8> {
         let mask = self.child_mask();
         let byte = mask.indexed_bit::<true>(child_idx)?;
-        self.descend_to_byte(byte);
+        // SAFETY: The byte was selected from this focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(byte) };
         Some(byte)
     }
     #[inline]
@@ -410,17 +413,17 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     }
     fn descend_until_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
         let mut moved = false;
-        self.enter_factors();
         while self.child_count() == 1 {
-            moved |= if let Some(idx) = self.factor_idx(false) {
-                //The primary carries the whole product path, so it has to follow whatever the
-                //secondary descends.  Mirroring the movement keeps it in step without buffering
-                //the bytes.
+            let advanced = if let Some(idx) = self.factor_idx(false) {
                 let zipper = &mut self.secondary[idx];
-                zipper.descend_until_observed(&mut (MirrorPathObserver(&mut self.primary), &mut *obs))
+                zipper.descend_until_observed(&mut (&mut self.path, &mut *obs))
             } else {
-                self.primary.descend_until_observed(&mut *obs)
+                self.primary.descend_until_observed(&mut (&mut self.path, &mut *obs))
             };
+            if !advanced {
+                break;
+            }
+            moved = true;
             self.enter_factors();
             if self.is_val() {
                 break
@@ -437,17 +440,20 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         self.to_sibling_byte(false)
     }
     fn ascend(&mut self, steps: usize) -> usize {
-        let mut remaining = steps;
+        let mut remaining = steps.min(self.depth());
+        let steps = remaining;
         while remaining > 0 {
             self.exit_factors();
             if let Some(idx) = self.factor_idx(false) {
                 let len = self.depth() - self.factor_paths[idx];
                 let delta = len.min(remaining);
                 self.secondary[idx].ascend(delta);
-                self.primary.ascend(delta);
+                self.path.truncate(self.path.len() - delta);
                 remaining -= delta;
             } else {
-                return (steps - remaining) + self.primary.ascend(remaining);
+                let ascended = self.primary.ascend(remaining);
+                self.path.truncate(self.path.len() - ascended);
+                return (steps - remaining) + ascended;
             }
         }
         steps
@@ -464,6 +470,32 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     fn ascend_until_branch(&mut self) -> usize {
         self.ascend_cond(false)
     }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
+        let descended = if let Some(idx) = self.factor_idx(false) {
+            self.secondary[idx].descend_to_existing_byte(k)
+        } else {
+            self.primary.descend_to_existing_byte(k)
+        };
+        if descended {
+            self.path.push(k);
+            self.enter_factors();
+        }
+        descended
+    }
+
+    #[inline]
+    unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
+        // SAFETY: The active factor supplied this focus's child mask.
+        unsafe {
+            if let Some(idx) = self.factor_idx(false) {
+                self.secondary[idx].descend_to_byte_unchecked(k);
+            } else {
+                self.primary.descend_to_byte_unchecked(k);
+            }
+        }
+        self.path.push(k);
+        self.enter_factors();
+    }
 }
 
 impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8], usize) -> (C, Option<SecondaryZ>)> ZipperPath for DependentProductZipperG<'trie, PrimaryZ, SecondaryZ, V, C, F>
@@ -474,7 +506,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
 {
     #[inline]
     fn path(&self) -> &[u8] {
-        self.primary.path()
+        &self.path[self.root_len..]
     }
 }
 
@@ -505,13 +537,59 @@ mod tests {
     use crate::PathMap;
 
     #[test]
+    fn exact_misses_preserve_stitched_children_through_wrappers() {
+        let primary = PathMap::single(b"", 0u64);
+        let suffix = PathMap::single(b"xyz", 1u64);
+        let last = PathMap::single(b"!", 2u64);
+        let product = || DependentProductZipperG::new_enroll(primary.read_zipper(), (), |(), _, index| {
+            let next = match index {
+                0 => Some(suffix.read_zipper()),
+                1 => Some(last.read_zipper()),
+                _ => None,
+            };
+            ((), next)
+        });
+
+        fn check(z: &mut impl ZipperIteration) {
+            for _ in 0..2 {
+                let mask = z.child_mask();
+                assert_eq!(mask.iter().collect::<Vec<_>>(), [b'x']);
+                for missing in [b"a".as_slice(), b"xyq", b"xyz?"] {
+                    assert!(!z.try_descend_to(missing));
+                    assert!(z.at_root());
+                    assert_eq!(z.child_mask(), mask);
+                }
+                assert!(!z.descend_to_existing_byte(b'y'));
+                assert_eq!(z.child_mask(), mask);
+                assert!(z.to_next_val());
+                assert!(z.to_next_val());
+                assert!(!z.to_next_val());
+                assert_eq!(z.child_mask(), mask);
+                z.reset();
+            }
+        }
+
+        check(&mut product());
+        check(&mut PrefixZipper::new(b"p".as_slice(), product()).with_origin(b"p").unwrap());
+        check(&mut PathTracker::new(product()));
+        check(&mut Floating::new(product()));
+
+        let mut prefixed = PrefixZipper::new(b"pre/".as_slice(), product());
+        assert!(!prefixed.try_descend_to(b"pre/xyz?"));
+        assert_eq!(prefixed.path(), b"");
+        assert_eq!(prefixed.child_mask().iter().collect::<Vec<_>>(), [b'p']);
+        assert!(prefixed.try_descend_to(b"pre/xyz!"));
+        assert_eq!(prefixed.val(), Some(&2));
+    }
+
+    #[test]
     fn dep_test_1() {
         let mut btm = PathMap::new();
         let rs = ["arrow", "bow", "cannon", "roman", "romane", "romanus", "romulus", "rubens", "ruber", "rubicon", "rubicundus", "rom'i"];
         rs.iter().enumerate().for_each(|(i, r)| { btm.set_val_at(r.as_bytes(), i); });
 
-        let mut dpz = DependentProductZipperG::new_enroll(btm.into_read_zipper(&[]), (), |_, _, c| {
-            if c == 0 { ((), Some(PathMap::single(".postfix", 0).into_read_zipper(&[]))) } else { ((), None) }
+        let mut dpz = DependentProductZipperG::new_enroll(btm.into_read_zipper_at_root(), (), |_, _, c| {
+            if c == 0 { ((), Some(PathMap::single(".postfix", 0).into_read_zipper_at_root())) } else { ((), None) }
         });
 
         let mut full = String::new();
@@ -543,8 +621,8 @@ rubicundus.postfix
         let rs = ["arrow", "bow", "cannon", "roman", "romane", "romanus", "romulus", "rubens", "ruber", "rubicon", "rubicundus", "rom'i"];
         rs.iter().enumerate().for_each(|(i, r)| { btm.set_val_at(r.as_bytes(), i); });
 
-        let mut dpz = DependentProductZipperG::new_enroll(btm.into_read_zipper(&[]), (),  |_, p, c| {
-            if c == 0 { ((), Some(PathMap::single(p, 0).into_read_zipper(&[]))) } else { ((), None) }
+        let mut dpz = DependentProductZipperG::new_enroll(btm.into_read_zipper_at_root(), (),  |_, p, c| {
+            if c == 0 { ((), Some(PathMap::single(p, 0).into_read_zipper_at_root())) } else { ((), None) }
         });
 
         let mut full = String::new();

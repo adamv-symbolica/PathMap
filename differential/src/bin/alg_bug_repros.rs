@@ -12,6 +12,7 @@
 //! Exit status is 1 while any of them still reproduces.  Case 7 is an unsettled
 //! question rather than a defect and never counts as a failure.
 
+use pathmap::zipper::ZipperFloating;
 use pathmap::PathMap;
 use pathmap::experimental::zipper_algebra::{zipper_join, zipper_meet, zipper_sym_diff};
 use pathmap::zipper::{ZipperMoving, ZipperPath, ZipperValues, ZipperWriting};
@@ -39,7 +40,7 @@ fn with_val(path: &[u8], v: u64) -> PathMap<u64> {
 }
 
 fn val_at(m: &PathMap<u64>, path: &[u8]) -> Option<u64> {
-    m.read_zipper_at_path(path).val().copied()
+    m.read_zipper_at_path(path).and_then(|z| z.val().copied())
 }
 
 /// Every path in a trie, with `=v` on the ones carrying a value, so a

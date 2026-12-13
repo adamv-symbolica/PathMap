@@ -31,7 +31,7 @@ use core::fmt::Write as _;
 
 /// Selector count for newly generated inputs. Keep in sync with `lean/input_format.py`.
 /// Keep operation IDs permanently assigned.
-pub const NOPS: usize = 75;
+pub const NOPS: usize = 77;
 /// Unversioned inputs retain their original operation decoding.
 pub const LEGACY_NOPS: usize = 56;
 /// Input header marker, followed by a little-endian u16 selector count (1..=256).
@@ -228,10 +228,14 @@ pub fn dump<Z: ZipperMoving + ZipperPath + ZipperValues<u64>>(z: &mut Z) -> Stri
     lines.join(",")
 }
 
-/// Dump a fork at the current focus. A missing path retains the trace's empty
-/// root marker, matching `Fuzz.dumpAt` on an absent subtree.
+/// Dumps an infallible fork of a grounded read zipper.
 pub fn dump_fork<Z: ZipperForking<u64>>(z: &Z) -> String {
-    match z.fork_read_zipper() {
+    dump(&mut z.fork_read_zipper())
+}
+
+/// Retains the trace's empty root marker when no read zipper can be forked.
+pub fn dump_optional_fork(fork: Option<ReadZipperUntracked<'_, '_, u64>>) -> String {
+    match fork {
         Some(mut fork) => dump(&mut fork),
         None => "_:-".to_string(),
     }
@@ -252,6 +256,25 @@ pub fn dump_fork<Z: ZipperForking<u64>>(z: &Z) -> String {
 pub trait ReadSource:
     Zipper + ZipperMoving + ZipperPath + ZipperValues<u64> + ZipperValuesAt<u64> + ZipperAbsolutePath + ZipperIteration
 {
+    /// Whether this source must remain on existing paths.
+    const GROUNDED: bool = true;
+
+    fn trace_descend_to(&mut self, path: &[u8]) {
+        self.descend_to_existing(path);
+    }
+
+    fn trace_descend_to_byte(&mut self, byte: u8) {
+        self.descend_to_existing_byte(byte);
+    }
+
+    fn trace_move_to_path(&mut self, path: &[u8]) -> usize {
+        self.move_to_existing_path(path)
+    }
+
+    fn trace_descend_to_check(&mut self, path: &[u8]) -> bool {
+        self.try_descend_to(path)
+    }
+
     /// Depth-first dump of everything below the focus (`fork_read_zipper` + walk).
     fn dump_fork(&self) -> String;
     /// `make_map().val_count()`, or `None` if subtries cannot be materialised.
@@ -297,7 +320,57 @@ pub trait ReadSource:
     fn do_restricting<W: ZipperWriting<u64>>(&self, _wz: &mut W) -> Option<bool> { None }
 }
 
-impl<'a, 'p> ReadSource for ReadZipperUntracked<'a, 'p, u64> {
+trait PathMapRead<'a>: ZipperAbsolutePath + ZipperReadOnlyIteration<'a, u64>
+    + ZipperInfallibleSubtries<u64> + ZipperConcrete + Clone
+{
+    const GROUNDED: bool;
+
+    fn traced_fork(&self) -> String;
+    fn relative_subtrie(&self, path: &[u8]) -> TrieRef<'_, u64>;
+
+    fn traced_descend(&mut self, path: &[u8]);
+    fn traced_descend_byte(&mut self, byte: u8);
+    fn traced_move(&mut self, path: &[u8]) -> usize;
+    fn traced_descend_check(&mut self, path: &[u8]) -> bool;
+}
+
+impl<'a> PathMapRead<'a> for ReadZipperUntracked<'a, '_, u64> {
+    const GROUNDED: bool = true;
+
+    fn traced_fork(&self) -> String { dump_fork(self) }
+    fn relative_subtrie(&self, path: &[u8]) -> TrieRef<'_, u64> { self.trie_ref_at_path(path).into() }
+
+    fn traced_descend(&mut self, path: &[u8]) { self.descend_to_existing(path); }
+    fn traced_descend_byte(&mut self, byte: u8) { self.descend_to_existing_byte(byte); }
+    fn traced_move(&mut self, path: &[u8]) -> usize { self.move_to_existing_path(path) }
+    fn traced_descend_check(&mut self, path: &[u8]) -> bool { self.try_descend_to(path) }
+}
+
+impl<'a> PathMapRead<'a> for Floating<ReadZipperUntracked<'a, '_, u64>> {
+    const GROUNDED: bool = false;
+
+    fn traced_fork(&self) -> String { dump_optional_fork(self.fork_read_zipper()) }
+    fn relative_subtrie(&self, path: &[u8]) -> TrieRef<'_, u64> {
+        match self.source_at_focus() {
+            Some(source) => source.relative_subtrie(path),
+            None => self.get_trie_ref(),
+        }
+    }
+
+    fn traced_descend(&mut self, path: &[u8]) { self.descend_to(path); }
+    fn traced_descend_byte(&mut self, byte: u8) { self.descend_to_byte(byte); }
+    fn traced_move(&mut self, path: &[u8]) -> usize { self.move_to_path(path) }
+    fn traced_descend_check(&mut self, path: &[u8]) -> bool { self.descend_to_check(path) }
+}
+
+impl<'a, Z: PathMapRead<'a>> ReadSource for Z {
+    const GROUNDED: bool = Z::GROUNDED;
+
+    fn trace_descend_to(&mut self, path: &[u8]) { self.traced_descend(path); }
+    fn trace_descend_to_byte(&mut self, byte: u8) { self.traced_descend_byte(byte); }
+    fn trace_move_to_path(&mut self, path: &[u8]) -> usize { self.traced_move(path) }
+    fn trace_descend_to_check(&mut self, path: &[u8]) -> bool { self.traced_descend_check(path) }
+
     fn convex(&mut self, left: &PathMap<u64>, subtract: bool, zipper: bool) -> Option<PathMap<u64>> {
         use pathmap::experimental::convex::*;
         Some(if zipper {
@@ -335,7 +408,7 @@ impl<'a, 'p> ReadSource for ReadZipperUntracked<'a, 'p, u64> {
     }
 
     fn dump_fork(&self) -> String {
-        dump_fork(self)
+        self.traced_fork()
     }
     fn make_map_val_count(&self) -> Option<usize> {
         Some(self.make_map().val_count())
@@ -367,16 +440,14 @@ impl<'a, 'p> ReadSource for ReadZipperUntracked<'a, 'p, u64> {
             .iter()
             .map(|b| {
                 let mut c = self.clone();
-                c.descend_to_byte(b);
-                c.make_map()
+                if c.descend_to_existing_byte(b) { c.make_map() } else { PathMap::new() }
             })
             .collect();
         wz.graft_child_maps(m, maps, ru);
         true
     }
     fn do_meet_2<W: ZipperWriting<u64>>(&self, wz: &mut W, path: &[u8]) -> Option<AlgebraicStatus> {
-        let mut b = self.clone();
-        b.descend_to(path);
+        let b = self.relative_subtrie(path);
         Some(wz.meet_2(self, &b))
     }
     fn do_graft_src_at<W: ZipperWriting<u64>>(&self, wz: &mut W, p: &[u8]) -> bool {
@@ -524,6 +595,15 @@ pub fn decode_header(d: &mut Dec) -> Option<(PathMap<u64>, PathMap<u64>, Vec<u8>
 /// Decode and execute a fuzzer input against a `PathMap` read source.
 ///
 pub fn run(bytes: &[u8], check: bool) -> String {
+    run_pathmap(bytes, check, false)
+}
+
+/// Runs the same operations with the compatibility adapter and floating movement.
+pub fn run_floating(bytes: &[u8], check: bool) -> String {
+    run_pathmap(bytes, check, true)
+}
+
+fn run_pathmap(bytes: &[u8], check: bool, floating: bool) -> String {
     let Some(mut d) = Dec::new(bytes) else { return "EMPTY\n".to_string(); };
     let (mut map0, map1, root0, root1) = match decode_header(&mut d) {
         Some(x) => x,
@@ -535,8 +615,15 @@ pub fn run(bytes: &[u8], check: bool) -> String {
         // `to_next_k_path`, whose `path_len()` underflows before the path buffer
         // is prepared.  Use the owned-path constructor so that known bug does
         // not abort every run.
-        let mut rz = map1.read_zipper_at_path(&root1);
-        run_ops(&mut d, &mut out, &mut map0, &root0, &mut rz, &root1, check);
+        let mut rz = map1.read_zipper_at_path(&root1).expect("seeded read root");
+        if floating {
+            let mut rz = Floating::new(rz);
+            run_ops(&mut d, &mut out, &mut map0, &root0, &mut rz, &root1, check,
+                |path| map1.read_zipper_at_path(path).is_some());
+        } else {
+            run_ops(&mut d, &mut out, &mut map0, &root0, &mut rz, &root1, check,
+                |path| map1.read_zipper_at_path(path).is_some());
+        }
     }
     let _ = writeln!(out, "MAP0 {}", dump(&mut map0.read_zipper()));
     let _ = writeln!(out, "MAP1 {}", dump(&mut map1.read_zipper()));
@@ -555,6 +642,7 @@ pub fn run_ops<R: ReadSource>(
     rz: &mut R,
     root1: &[u8],
     check: bool,
+    read_root_exists: impl Fn(&[u8]) -> bool,
 ) {
     {
         let mut wz = map0.write_zipper_at_path(root0);
@@ -580,13 +668,13 @@ pub fn run_ops<R: ReadSource>(
                 0 => {
                     let t = get!(d.modn(2));
                     let p = get!(d.path(6));
-                    tgt!(t, wz, *rz, z, z.descend_to(&p));
+                    if t == 0 { wz.descend_to(&p) } else { rz.trace_descend_to(&p) };
                     ("descend_to", hex_path(&p))
                 }
                 1 => {
                     let t = get!(d.modn(2));
                     let b = get!(d.path_byte());
-                    tgt!(t, wz, *rz, z, z.descend_to_byte(b));
+                    if t == 0 { wz.descend_to_byte(b) } else { rz.trace_descend_to_byte(b) };
                     ("descend_to_byte", format!("{b:02x}"))
                 }
                 2 => {
@@ -699,7 +787,7 @@ pub fn run_ops<R: ReadSource>(
                 18 => {
                     let t = get!(d.modn(2));
                     let p = get!(d.path(6));
-                    let n = tgt!(t, wz, *rz, z, z.move_to_path(&p));
+                    let n = if t == 0 { wz.move_to_path(&p) } else { rz.trace_move_to_path(&p) };
                     ("move_to_path", format!("{n}"))
                 }
                 19 => {
@@ -729,7 +817,7 @@ pub fn run_ops<R: ReadSource>(
                 23 => {
                     let t = get!(d.modn(2));
                     let p = get!(d.path(6));
-                    let r = tgt!(t, wz, *rz, z, z.descend_to_check(&p));
+                    let r = if t == 0 { wz.descend_to_check(&p) } else { rz.trace_descend_to_check(&p) };
                     ("descend_to_check", show_bool(r).to_string())
                 }
                 24 => {
@@ -753,7 +841,7 @@ pub fn run_ops<R: ReadSource>(
                 26 => {
                     let t = get!(d.modn(2));
                     let s = if t == 0 {
-                        dump_fork(&wz)
+                        dump_optional_fork(wz.fork_read_zipper())
                     } else {
                         (*rz).dump_fork()
                     };
@@ -1086,11 +1174,27 @@ pub fn run_ops<R: ReadSource>(
                         format!("{}:{}", show_bool(r), hex_path(&obs)),
                     )
                 }
+                75 => {
+                    let path = get!(d.path(6));
+                    ("read_root_exists", show_bool(read_root_exists(&path)).to_string())
+                }
+                76 => {
+                    let index = get!(d.modn(8));
+                    let child = rz.child_mask().iter().nth(index);
+                    if let Some(byte) = child {
+                        // SAFETY: The byte was selected from the same focus's child mask.
+                        unsafe { rz.descend_to_byte_unchecked(byte) };
+                    }
+                    ("descend_to_byte_unchecked", show_byte_opt(child))
+                }
                 _ => ("nop", "-".to_string()),
             };
             if check {
                 check_zipper(&wz, "write zipper", root0);
                 check_zipper(rz, "read zipper", root1);
+                if R::GROUNDED {
+                    assert!(rz.path_exists(), "read zipper left its trie");
+                }
             }
             let _ = writeln!(out, 
                 "{step} {name} ret={ret} W={} R={}",
@@ -1359,8 +1463,11 @@ mod input_format_tests {
         let trace = run(&bytes, true);
         assert!(trace.contains("0 descend_last_val ret=1"), "{trace}");
         assert!(trace.contains("1 descend_last_val ret=1"), "{trace}");
-        assert!(trace.contains("3 descend_last_val ret=0"), "{trace}");
-        assert!(trace.contains("R=000103 o000103 e0"), "{trace}");
+        assert!(trace.contains("3 descend_last_val ret=1"), "{trace}");
+        assert!(trace.contains("R=0001 o0001 e1"), "{trace}");
+        let floating = run_floating(&bytes, true);
+        assert!(floating.contains("3 descend_last_val ret=0"), "{floating}");
+        assert!(floating.contains("R=000103 o000103 e0"), "{floating}");
         assert!(emit_repro(&bytes, 256).contains("rz.descend_last_val();"));
     }
 

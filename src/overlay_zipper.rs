@@ -19,15 +19,16 @@
 use arrayvec::ArrayVec;
 use fast_slice_utils::find_prefix_overlap;
 use crate::utils::{BitMask, ByteMask};
-use crate::zipper::{Zipper, ZipperMoving, ZipperPath, PathObserver, ZipperIteration, ZipperValues, ZipperValuesAt};
+use crate::floating_zipper::ZipperFollower;
+use crate::zipper::{Zipper, ZipperAbsolutePath, ZipperFloating, ZipperMoving, ZipperPath, PathObserver, ZipperIteration, ZipperValues, ZipperValuesAt};
 
 /// Zipper that traverses a virtual trie formed by fusing the tries of two other zippers
 pub struct OverlayZipper<AV, BV, OutV, AZipper, BZipper, Mapping>
     where
         Mapping: for<'a> Fn(Option<&'a AV>, Option<&'a BV>) -> Option<&'a OutV>,
 {
-    a: AZipper,
-    b: BZipper,
+    a: ZipperFollower<AZipper>,
+    b: ZipperFollower<BZipper>,
     mapping: Mapping,
     _marker: core::marker::PhantomData<(AV, BV, OutV)>,
 }
@@ -60,7 +61,8 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping>
         a.reset();
         b.reset();
         Self {
-            a, b,
+            a: ZipperFollower::new(a),
+            b: ZipperFollower::new(b),
             mapping,
             _marker: core::marker::PhantomData,
         }
@@ -88,7 +90,7 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping>
         //Total bytes committed to `obs` across all completed chunks
         let mut committed = 0usize;
         #[cfg(debug_assertions)]
-        let start_depth = self.a.path().len();
+        let start_depth = self.a.depth();
 
         loop {
             path_a.clear();
@@ -137,7 +139,7 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping>
                 debug_assert_eq!(ascended, to_ascend);
             }
             //Both sources must now sit at the same position: the agreed-upon prefix
-            debug_assert_eq!(self.a.path(), self.b.path());
+            debug_assert_eq!(self.a.depth(), self.b.depth());
             if overlap > 0 {
                 obs.descend_to(&path_a[..overlap]);
                 committed += overlap;
@@ -151,7 +153,7 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping>
         }
 
         #[cfg(debug_assertions)]
-        debug_assert_eq!(start_depth + committed, self.a.path().len());
+        debug_assert_eq!(start_depth + committed, self.a.depth());
         committed > 0
     }
 
@@ -171,22 +173,6 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping>
         ascended
     }
 
-    fn to_sibling(&mut self, next: bool) -> Option<u8> {
-        let last = self.focus_byte()?;
-        self.ascend(1);
-        let child_mask = self.child_mask();
-        let maybe_child = if next {
-            child_mask.next_bit(last)
-        } else {
-            child_mask.prev_bit(last)
-        };
-        let Some(child) = maybe_child else {
-            self.descend_to_byte(last);
-            return None;
-        };
-        self.descend_to_byte(child);
-        Some(child)
-    }
 }
 
 impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperValues<OutV>
@@ -260,9 +246,7 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperMoving
         if self.depth() == 0 {
             return None;
         }
-        let byte = self.a.focus_byte();
-        debug_assert_eq!(byte, self.b.focus_byte());
-        byte
+        self.a.focus_byte().or_else(|| self.b.focus_byte())
     }
 
     fn reset(&mut self) {
@@ -274,11 +258,6 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperMoving
         todo!()
     }
 
-    fn descend_to<P: AsRef<[u8]>>(&mut self, path: P) {
-        let path = path.as_ref();
-        self.a.descend_to(path);
-        self.b.descend_to(path);
-    }
 
     fn descend_to_existing<P: AsRef<[u8]>>(&mut self, path: P) -> usize {
         let path = path.as_ref();
@@ -330,10 +309,6 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperMoving
         descended
     }
 
-    fn descend_to_byte(&mut self, k: u8) {
-        self.a.descend_to(&[k]);
-        self.b.descend_to(&[k]);
-    }
 
     fn descend_first_byte(&mut self) -> Option<u8> {
         self.descend_indexed_byte(0)
@@ -342,7 +317,8 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperMoving
     fn descend_indexed_byte(&mut self, idx: usize) -> Option<u8> {
         let child_mask = self.child_mask();
         let byte = child_mask.indexed_bit::<true>(idx)?;
-        self.descend_to_byte(byte);
+        self.a.descend_to_byte(byte);
+        self.b.descend_to_byte(byte);
         Some(byte)
     }
 
@@ -380,12 +356,13 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperMoving
         self.ascend_cond(false)
     }
 
-    fn to_next_sibling_byte(&mut self) -> Option<u8> {
-        self.to_sibling(true)
-    }
-
-    fn to_prev_sibling_byte(&mut self) -> Option<u8> {
-        self.to_sibling(false)
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
+        if !self.child_mask().test_bit(k) {
+            return false;
+        }
+        self.a.descend_to_byte(k);
+        self.b.descend_to_byte(k);
+        true
     }
 }
 
@@ -397,8 +374,21 @@ impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperPath
         Mapping: for<'a> Fn(Option<&'a AV>, Option<&'a BV>) -> Option<&'a OutV>,
 {
     fn path(&self) -> &[u8] {
-        self.a.path()
+        if let Some(a) = self.a.at_focus() { a.path() } else { self.b.inner.path() }
     }
+}
+
+impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperAbsolutePath
+    for OverlayZipper<AV, BV, OutV, AZipper, BZipper, Mapping>
+where
+    AZipper: ZipperMoving + ZipperPath + ZipperValues<AV>,
+    BZipper: ZipperMoving + ZipperPath + ZipperValues<BV>,
+    Mapping: for<'a> Fn(Option<&'a AV>, Option<&'a BV>) -> Option<&'a OutV>,
+{
+    // The two source roots may differ. The overlay's origin is its own root.
+    fn origin_path(&self) -> &[u8] { self.path() }
+
+    fn root_prefix_path(&self) -> &[u8] { &[] }
 }
 
 impl<AV, BV, OutV, AZipper, BZipper, Mapping> ZipperIteration
@@ -417,6 +407,7 @@ crate::impl_name_only_debug!(
 
 #[cfg(test)]
 mod tests {
+    use crate::zipper::Floating;
     use crate::{
         alloc::GlobalAlloc,
         PathMap,
@@ -447,8 +438,8 @@ mod tests {
     type Mapping = for<'a> fn(Option<&'a ()>, Option<&'a ()>) -> Option<&'a ()>;
     type OZ<'a, V, A=GlobalAlloc> = OverlayZipper<
         V, V, V,
-        ReadZipperUntracked<'a, 'static, V, A>,
-        ReadZipperUntracked<'a, 'static, V, A>,
+        Floating<ReadZipperUntracked<'a, 'static, V, A>>,
+        Floating<ReadZipperUntracked<'a, 'static, V, A>>,
         Mapping
     >;
     zipper_moving_tests::zipper_moving_tests!(overlay_zipper,
@@ -462,8 +453,8 @@ mod tests {
         },
         |trie: &mut (PathMap<()>, PathMap<()>), path: &[u8]| -> OZ<'_, ()> {
             OverlayZipper::new(
-                trie.0.read_zipper_at_path(path),
-                trie.1.read_zipper_at_path(path),
+                trie.0.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
+                trie.1.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
             )
         }
     );
@@ -479,8 +470,8 @@ mod tests {
         },
         |trie: &mut (PathMap<()>, PathMap<()>), path: &[u8]| -> OZ<'_, ()> {
             OverlayZipper::new(
-                trie.0.read_zipper_at_path(path),
-                trie.1.read_zipper_at_path(path),
+                trie.0.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
+                trie.1.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
             )
         }
     );
@@ -495,8 +486,8 @@ mod tests {
         },
         |trie: &mut (PathMap<()>, PathMap<()>), path: &[u8]| -> OZ<'_, ()> {
             OverlayZipper::new(
-                trie.0.read_zipper_at_path(path),
-                trie.1.read_zipper_at_path(path),
+                trie.0.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
+                trie.1.read_zipper_at_path(path).map_or_else(|| Floating::missing(path), Floating::new),
             )
         }
     );
@@ -509,7 +500,7 @@ mod tests {
                       a: &'a mut PathMap<()>, b: &'a mut PathMap<()>) -> OZ<'a, ()> {
         a.set_val_at(a_key, ());
         b.set_val_at(b_key, ());
-        OverlayZipper::new(a.read_zipper(), b.read_zipper())
+        OverlayZipper::new(Floating::new(a.read_zipper()), Floating::new(b.read_zipper()))
     }
 
     /// Both sources share a single path of `len` bytes, so `descend_until` must descend the whole
@@ -602,7 +593,7 @@ mod tests {
         use crate::zipper::ZipperIteration;
         let mut a = PathMap::<u64>::new();
         for p in [&[1u8, 5][..], &[1, 6], &[2, 5, 1]] { a.set_val_at(p, 1); }
-        let mut z = OverlayZipper::new(a.read_zipper_at_path(&[1u8]), a.read_zipper_at_path(&[2u8]));
+        let mut z = OverlayZipper::new(a.read_zipper_at_path(&[1u8]).unwrap(), a.read_zipper_at_path(&[2u8]).unwrap());
         assert_eq!(z.focus_byte(), None);
         assert_eq!(z.to_next_sibling_byte(), None);
         assert_eq!(z.to_prev_sibling_byte(), None);
@@ -671,11 +662,11 @@ mod tests {
         let mut b = PathMap::<u64>::new();
         b.set_val_at(&[1u8, 1, 0, 0], 0);
         let mut z = OverlayZipper::new(a.read_zipper(), b.read_zipper());
-        z.descend_to(&[1u8, 0]);
+        z.try_descend_to(&[1u8, 0]);
         assert_eq!(z.ascend_until(), 1);
         assert_eq!(z.path(), &[1u8]);
         assert_eq!(z.child_count(), 2);
-        z.descend_to(&[0u8, 0]);
+        z.try_descend_to(&[0u8, 0]);
         assert_eq!(z.ascend_until_branch(), 2);
         assert_eq!(z.path(), &[1u8]);
 
@@ -685,7 +676,7 @@ mod tests {
         a.set_val_at(&[2u8, 0, 0, 0, 0], 0);
         let b = PathMap::<u64>::new();
         let mut z = OverlayZipper::with_mapping(a.read_zipper(), b.read_zipper(), b_unless_a);
-        z.descend_to(&[2u8, 0, 0]);
+        z.try_descend_to(&[2u8, 0, 0]);
         assert_eq!(z.ascend_until(), 3);
         assert_eq!(z.path(), &[] as &[u8]);
         assert!(z.descend_until());

@@ -9,34 +9,29 @@
 
 # --- ZipperMoving: movement and its reported distances --------------------
 [[mutant]]
-name = "descend_to_existing_forgets_to_ascend"
+name = "try_descend_to_leaves_failed_path"
 file = "src/zipper.rs"
-find = """    fn descend_to_existing<K: AsRef<[u8]>>(&mut self, k: K) -> usize {
-        let k = k.as_ref();
-        let mut i = 0;
-        while i < k.len() {
-            self.descend_to_byte(k[i]);
-            if !self.path_exists() {
-                self.ascend_byte();
-                return i
-            }"""
-replace = """    fn descend_to_existing<K: AsRef<[u8]>>(&mut self, k: K) -> usize {
-        let k = k.as_ref();
-        let mut i = 0;
-        while i < k.len() {
-            self.descend_to_byte(k[i]);
-            if !self.path_exists() {
-                return i
-            }"""
+find = """            self.prefix_buf.truncate(path_len);
+            self.ancestors.truncate(ancestors_len);
+            *self.focus_node = node;"""
+replace = """            let _ = path_len;
+            self.ancestors.truncate(ancestors_len);
+            *self.focus_node = node;"""
 
 [[mutant]]
 name = "descend_to_val_reports_one_short"
 file = "src/zipper.rs"
-find = """            i += 1;
+find = """            if !self.descend_to_existing_byte(k[i]) {
+                return i;
+            }
+            i += 1;
             if self.is_val() {
                 return i
             }"""
-replace = """            i += 1;
+replace = """            if !self.descend_to_existing_byte(k[i]) {
+                return i;
+            }
+            i += 1;
             if self.is_val() {
                 return i - 1
             }"""
@@ -56,11 +51,13 @@ replace = """                        None => {
 [[mutant]]
 name = "ascend_until_stops_on_branch_only"
 file = "src/zipper.rs"
-find = """                ascended += self.ascend_within_node();
+find = """                let ascended_within_node = self.ascend_within_node();
+                ascended += ascended_within_node;
                 if self.child_count() > 1 || self.is_val() || self.at_root() {
                     return ascended;
                 }"""
-replace = """                ascended += self.ascend_within_node();
+replace = """                let ascended_within_node = self.ascend_within_node();
+                ascended += ascended_within_node;
                 if self.child_count() > 1 || self.at_root() {
                     return ascended;
                 }"""
@@ -118,14 +115,18 @@ replace = "            node_pruned_bytes.min(trie_pruned_bytes)"
 [[mutant]]
 name = "remove_val_always_prunes"
 file = "src/write_zipper.rs"
-find = """        if let Some(result) = focus_node.node_remove_val(self.key.node_key(), prune) {
-            if prune {
-                self.prune_path_internal(false);
-            }"""
-replace = """        if let Some(result) = focus_node.node_remove_val(self.key.node_key(), prune) {
-            {
-                self.prune_path_internal(false);
-            }"""
+find = """        let prune_limit = self.node_prune_limit(prune);
+        let mut focus_node = self.focus_stack.top_mut().unwrap();
+        let result = focus_node.node_remove_val(self.key.node_key(), prune_limit);
+        if prune {
+            self.prune_path_internal(false);
+        }
+        result"""
+replace = """        let prune_limit = self.node_prune_limit(true);
+        let mut focus_node = self.focus_stack.top_mut().unwrap();
+        let result = focus_node.node_remove_val(self.key.node_key(), prune_limit);
+        self.prune_path_internal(false);
+        result"""
 
 [[mutant]]
 name = "create_path_reports_wrong_flag"

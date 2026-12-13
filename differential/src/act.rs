@@ -45,8 +45,9 @@ pub fn run_act(bytes: &[u8], check: bool) -> String {
     let act = ArenaCompactTree::from_zipper(map1.read_zipper(), |&v| v);
     let mut out = String::new();
     {
-        let mut rz = act.read_zipper_at_path_u64(&root1);
-        run_ops(&mut d, &mut out, &mut map0, &root0, &mut rz, &root1, check);
+        let mut rz = act.read_zipper_at_path_u64(&root1).expect("seeded read root");
+        run_ops(&mut d, &mut out, &mut map0, &root0, &mut rz, &root1, check,
+            |path| act.read_zipper_at_path_u64(path).is_some());
     }
     let _ = writeln!(out, "MAP0 {}", dump(&mut map0.read_zipper()));
     // Dumped from the ACT, not from map1, so `from_zipper` is under test too.

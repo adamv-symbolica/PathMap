@@ -25,7 +25,8 @@ fn zipper_live<Z: ZipperMoving>(z: &mut Z, below: bool) -> bool {
     let mut stack: SmallVec<[(ByteMask, usize); 8]> = smallvec::smallvec![(mask, base)];
     loop {
         if let Some(b) = pop(&mut stack.last_mut().unwrap().0) {
-            z.descend_to_byte(b);
+            // SAFETY: The frame holds the remaining children of this focus.
+            unsafe { z.descend_to_byte_unchecked(b) };
             if !z.is_val() {
                 z.descend_until();
             }
@@ -85,12 +86,16 @@ where
         }
     }
     if right.child_count() == 0 {
-        let below = zipper_live(left, true);
-        let live = left.is_val() || below;
+        let left_val = left.is_val();
+        let right_val = right.is_val();
+        // Only a pair of values needs to distinguish a tip from an interior.
+        // Otherwise the left value alone is enough to establish liveness.
+        let below = (!left_val || right_val) && zipper_live(left, true);
+        let live = left_val || below;
         let kept = if SUBTRACT {
-            live && (below || !right.is_val())
+            live && (below || !right_val)
         } else {
-            left.is_val() && right.is_val() && !below
+            left_val && right_val && !below
         };
         if kept {
             if SUBTRACT {
@@ -146,15 +151,17 @@ where
     R: ZipperMoving + ZipperConcrete,
     O: ZipperWriting<V, A>,
 {
+    let shared = left
+        .shared_node_id()
+        .is_some_and(|id| Some(id) == right.shared_node_id());
+    if !SUBTRACT && shared {
+        // Grafting replaces both the output branches and its focus value.
+        graft_values(left, out);
+        return;
+    }
     out.remove_branches(false);
     out.remove_val(false);
-    if left
-        .shared_node_id()
-        .is_some_and(|id| Some(id) == right.shared_node_id())
-    {
-        if !SUBTRACT {
-            graft_values(left, out);
-        }
+    if shared {
         return;
     }
     if SUBTRACT && (left.child_mask() & right.child_mask()).is_empty_mask() {
@@ -170,24 +177,40 @@ where
         smallvec::smallvec![zipper_frame::<SUBTRACT, _, _, _, _, _>(left, right, out, 0)];
     loop {
         if let Some(b) = pop(&mut frames.last_mut().unwrap().children) {
-            let before = left.depth();
-            left.descend_to_byte(b);
-            right.descend_to_byte(b);
+            let before = out.depth();
+            // SAFETY: The frame contains the intersection of both child masks.
+            unsafe { left.descend_to_byte_unchecked(b) };
             out.descend_to_byte(b);
-            // No candidate left value exists inside a compressed edge. The
-            // right zipper can cross its own branches in one descent.
             if !left.is_val() {
-                left.descend_until_observed(&mut (
-                    MirrorPathObserver(right),
-                    MirrorPathObserver(out),
-                ));
+                left.descend_until_observed(&mut MirrorPathObserver(out));
             }
-            let down = left.depth() - before;
-            if let Some(s) = zipper_shortcut::<SUBTRACT, _, _, _, _, _>(left, right, out) {
-                let p = &mut frames.last_mut().unwrap().summary;
-                p.include(s);
+            let down = out.depth() - before;
+
+            // A compressed left edge has no intermediate candidate value.
+            // Probe just its endpoint and keep the right input at the frame
+            // on a miss. Open frames always have both inputs aligned.
+            let right_moved = if down == 1 {
+                // SAFETY: The right focus is still at the frame that supplied b.
+                unsafe { right.descend_to_byte_unchecked(b) };
+                true
+            } else {
+                right.try_descend_to(&out.path()[before..])
+            };
+            let shortcut = if right_moved {
+                zipper_shortcut::<SUBTRACT, _, _, _, _, _>(left, right, out)
+            } else {
+                let live = zipper_live(left, false);
+                if SUBTRACT && live {
+                    graft_values(left, out);
+                }
+                Some(Summary { live, kept: SUBTRACT && live })
+            };
+            if let Some(summary) = shortcut {
+                frames.last_mut().unwrap().summary.include(summary);
                 left.ascend(down);
-                right.ascend(down);
+                if right_moved {
+                    right.ascend(down);
+                }
                 out.ascend(down);
             } else {
                 frames.push(zipper_frame::<SUBTRACT, _, _, _, _, _>(
@@ -202,8 +225,9 @@ where
                 if !f.summary.kept && !f.summary.live {
                     f.summary.live = zipper_live(left, true);
                 }
-                let keep =
-                    keep_value::<SUBTRACT>(f.summary, right.is_val(), || zipper_live(right, true));
+                let keep = keep_value::<SUBTRACT>(f.summary, right.is_val(), || {
+                    zipper_live(right, true)
+                });
                 if keep {
                     out.set_val(left.val().unwrap().clone());
                     f.summary.kept = true;

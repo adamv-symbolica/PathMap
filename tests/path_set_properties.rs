@@ -61,7 +61,7 @@ fn wrap(p: &[u8], a: &M) -> M {
 }
 
 fn unwrap(a: &M, p: &[u8]) -> M {
-    let z = a.read_zipper_at_path(p);
+    let Some(z) = a.read_zipper_at_path(p) else { return M::new() };
     let mut out = z.make_map();
     if z.is_val() {
         out.set_val_at([], ());

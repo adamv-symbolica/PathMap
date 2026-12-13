@@ -37,7 +37,7 @@ fn parallel_read_zipper_get(bencher: Bencher, (elements, thread_cnt): (usize, &s
         let path = [n as u8];
         let mut zipper = map.write_zipper_at_path(&path);
         for i in (n * elements_per_thread)..((n+1) * elements_per_thread) {
-            zipper.move_to_path(prefix_key(&(i as u64)));
+            zipper.move_to_existing_path(prefix_key(&(i as u64)));
             zipper.set_val(i);
         }
     }
@@ -61,7 +61,7 @@ fn parallel_read_zipper_get(bencher: Bencher, (elements, thread_cnt): (usize, &s
                         Ok(mut zipper) => {
                             //We got the zipper, do the stuff
                             for i in (n * elements_per_thread)..((n+1) * elements_per_thread) {
-                                zipper.move_to_path(prefix_key(&(i as u64)));
+                                zipper.move_to_existing_path(prefix_key(&(i as u64)));
                                 assert_eq!(zipper.get_val().unwrap(), &i);
                             }
 
@@ -83,7 +83,7 @@ fn parallel_read_zipper_get(bencher: Bencher, (elements, thread_cnt): (usize, &s
                 //Dispatch a zipper to each thread
                 for n in 0..thread_cnt {
                     let path = [n as u8];
-                    let zipper = map.read_zipper_at_path(&path);
+                    let zipper = map.read_zipper_at_path(&path).unwrap();
                     zipper_senders[n].send(zipper).unwrap();
                 };
 
@@ -95,9 +95,9 @@ fn parallel_read_zipper_get(bencher: Bencher, (elements, thread_cnt): (usize, &s
             } else {
                 //No-thread case, to measure overhead of sync and spawning vs. 1-thread case
                 let path = [0];
-                let mut zipper = map.read_zipper_at_path(&path);
+                let mut zipper = map.read_zipper_at_path(&path).unwrap();
                 for i in 0..elements {
-                    zipper.move_to_path(prefix_key(&(i as u64)));
+                    zipper.move_to_existing_path(prefix_key(&(i as u64)));
                     assert_eq!(zipper.get_val().unwrap(), &i);
                 }
             }
@@ -133,7 +133,7 @@ fn parallel_insert(bencher: Bencher, (elements, thread_cnt): (usize, &str)) {
                         Ok(mut zipper) => {
                             //We got the zipper, do the stuff
                             for i in (n * elements_per_thread)..((n+1) * elements_per_thread) {
-                                zipper.move_to_path(prefix_key(&(i as u64)));
+                                zipper.move_to_existing_path(prefix_key(&(i as u64)));
                                 zipper.set_val(i);
                             }
 
@@ -168,7 +168,7 @@ fn parallel_insert(bencher: Bencher, (elements, thread_cnt): (usize, &str)) {
                 //No-thread case, to measure overhead of sync vs. 1-thread case
                 let mut zipper = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(&[0]) };
                 for i in 0..elements {
-                    zipper.move_to_path(prefix_key(&(i as u64)));
+                    zipper.move_to_existing_path(prefix_key(&(i as u64)));
                     zipper.set_val(i);
                 }
             }
@@ -217,7 +217,7 @@ fn parallel_copy_known_path(bencher: Bencher, (elements, thread_cnt): (usize, &s
                             let witness = reader_z.witness();
                             for i in (n * elements_per_thread)..((n+1) * elements_per_thread) {
                                 let buf = i.to_be_bytes();
-                                reader_z.move_to_path(&buf);
+                                reader_z.move_to_existing_path(&buf);
                                 let val = reader_z.get_val_with_witness(&witness).unwrap();
 
                                 writer_z.move_to_path(&buf);
@@ -247,7 +247,7 @@ fn parallel_copy_known_path(bencher: Bencher, (elements, thread_cnt): (usize, &s
                     let path = vec![b'o', b'u', b't', n as u8];
                     let writer_z = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(path) };
                     let path = vec![b'i', b'n', n as u8];
-                    let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path) };
+                    let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path).unwrap() };
 
                     zipper_senders[n].send((reader_z, writer_z)).unwrap();
                 };
@@ -260,10 +260,10 @@ fn parallel_copy_known_path(bencher: Bencher, (elements, thread_cnt): (usize, &s
             } else {
                 //No-thread case, to measure overhead of sync vs. 1-thread case
                 let mut writer_z = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(&[b'o', b'u', b't', 0]) };
-                let mut reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(&[b'i', b'n', 0]) };
+                let mut reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(&[b'i', b'n', 0]).unwrap() };
                 let witness = reader_z.witness();
                 for i in 0..elements {
-                    reader_z.move_to_path(i.to_be_bytes());
+                    reader_z.move_to_existing_path(i.to_be_bytes());
                     let val = reader_z.get_val_with_witness(&witness).unwrap();
 
                     writer_z.move_to_path(i.to_be_bytes());
@@ -347,7 +347,7 @@ fn parallel_copy_traverse(bencher: Bencher, (elements, thread_cnt): (usize, &str
                     let path = vec![b'o', b'u', b't', n as u8];
                     let writer_z = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(path) };
                     let path = vec![b'i', b'n', n as u8];
-                    let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path) };
+                    let reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(path).unwrap() };
 
                     zipper_senders[n].send((reader_z, writer_z)).unwrap();
                 };
@@ -361,7 +361,7 @@ fn parallel_copy_traverse(bencher: Bencher, (elements, thread_cnt): (usize, &str
                 //No-thread case, to measure overhead of sync vs. 1-thread case
                 let mut sanity_counter = 0;
                 let mut writer_z = unsafe{ zipper_head.write_zipper_at_exclusive_path_unchecked(&[b'o', b'u', b't', 0]) };
-                let mut reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(&[b'i', b'n', 0]) };
+                let mut reader_z = unsafe{ zipper_head.read_zipper_at_path_unchecked(&[b'i', b'n', 0]).unwrap() };
                 let witness = reader_z.witness();
                 while let Some(val) = reader_z.to_next_get_val_with_witness_observed(&witness, &mut ()) {
                     writer_z.move_to_path(reader_z.path());

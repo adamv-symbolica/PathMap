@@ -182,6 +182,42 @@ pruning an already dangling focus does not count as removing content. -/
 #guard fixtures.all valCountAgrees
 #guard fixtures.all (fun t => probes.all (childMaskAgrees t))
 
+private theorem mk_prefixClosed (entries : List (Path × Nat)) : (mk entries).PrefixClosed := by
+  have foldClosed (t : T) (ht : t.PrefixClosed) (xs : List (Path × Nat)) :
+      (xs.foldl (fun t kv => (t.setVal kv.1 (UInt64.ofNat kv.2)).2) t).PrefixClosed := by
+    induction xs generalizing t with
+    | nil => exact ht
+    | cons kv xs ih => exact ih _ (PathMap.mk'_prefixClosed _ _)
+  intro p q hp hq
+  exact foldClosed _ PathMap.empty_prefixClosed entries hp hq
+
+private def groundedFixtures : List { t : T // t.PrefixClosed } :=
+  [⟨fBranch, mk_prefixClosed _⟩, ⟨fRun, mk_prefixClosed _⟩,
+   ⟨fSide, mk_prefixClosed _⟩, ⟨fEmpty, PathMap.empty_prefixClosed⟩,
+   ⟨fDangle, PathMap.mk'_prefixClosed _ _⟩, ⟨fDeep, mk_prefixClosed _⟩]
+
+private def groundedProbes : List (Zip.Grounded UInt64) :=
+  groundedFixtures.flatMap fun t =>
+    [[], [0], [1]].flatMap fun r =>
+      probes.filterMap fun p => Zip.Grounded.openAt (zipAt t.val r p) t.property
+
+#guard !groundedProbes.isEmpty
+#guard groundedProbes.all fun z =>
+  descendIndexedLands z.val && siblingRoundTrip z.val && stepRoundTrip z.val &&
+    valRoundTrip z.val && toNextValMonotone z.val && toPrevStepMonotone z.val &&
+    toPrevValMonotone z.val && descendLastValLands z.val
+#guard groundedProbes.all fun z =>
+  let checkStep := fun (actual : Bool × Zip.Grounded UInt64) (expected : Bool × Zip UInt64) =>
+    actual.1 == expected.1 && actual.2.val.path == expected.2.path
+  checkStep z.toNextStep z.val.toNextStep &&
+    checkStep z.toPrevStep z.val.toPrevStep &&
+    checkStep z.toNextVal z.val.toNextVal &&
+    checkStep z.toPrevVal z.val.toPrevVal &&
+    checkStep (z.descendFirstKPath 2) (z.val.descendFirstKPath 2) &&
+    checkStep (z.toNextKPath 2) (z.val.toNextKPath 2) &&
+    z.val.childMask.all fun b => (z.descendToExistingByte b).1 &&
+      (z.descendToExistingByte b).2.val.path == (z.val.descendToByte b).path
+
 /-! ## Zipper law checks -/
 
 #guard allZips.all removeValLeavesPath

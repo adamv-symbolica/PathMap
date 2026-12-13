@@ -54,12 +54,6 @@ impl ZipperMoving for FullZipper {
     fn focus_byte(&self) -> Option<u8> { self.path.last().cloned() }
     fn reset(&mut self) { self.path.clear() }
     fn val_count(&self) -> usize { usize::MAX/2 } // usize::MAX is a dangerous default for overflow
-    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
-        self.path.extend_from_slice(k.as_ref());
-    }
-    fn descend_to_byte(&mut self, k: u8) {
-        self.path.push(k);
-    }
     fn descend_indexed_byte(&mut self, idx: usize) -> Option<u8> {
         assert!(idx < 256);
         self.path.push(idx as u8);
@@ -90,6 +84,16 @@ impl ZipperMoving for FullZipper {
     }
     fn to_next_sibling_byte(&mut self) -> Option<u8> { self.to_sibling(true) }
     fn to_prev_sibling_byte(&mut self) -> Option<u8> { self.to_sibling(false) }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool { probe_existing_byte(self, k) }
+}
+
+impl ZipperFloating for FullZipper {
+    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
+        self.path.extend_from_slice(k.as_ref());
+    }
+    fn descend_to_byte(&mut self, k: u8) {
+        self.path.push(k);
+    }
 }
 
 impl ZipperPath for FullZipper {
@@ -127,8 +131,6 @@ impl ZipperMoving for NullZipper {
     fn focus_byte(&self) -> Option<u8> { None }
     fn reset(&mut self) {}
     fn val_count(&self) -> usize { 0 }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, _k: K) {}
-    fn descend_to_byte(&mut self, _k: u8) {}
     fn descend_indexed_byte(&mut self, _idx: usize) -> Option<u8> { None }
     fn descend_first_byte(&mut self) -> Option<u8> { None }
     fn descend_until_observed<Obs: PathObserver>(&mut self, _obs: &mut Obs) -> bool { false }
@@ -138,6 +140,12 @@ impl ZipperMoving for NullZipper {
     fn ascend_until_branch(&mut self) -> usize { 0 }
     fn to_next_sibling_byte(&mut self) -> Option<u8> { None }
     fn to_prev_sibling_byte(&mut self) -> Option<u8> { None }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool { probe_existing_byte(self, k) }
+}
+
+impl ZipperFloating for NullZipper {
+    fn descend_to<K: AsRef<[u8]>>(&mut self, _k: K) {}
+    fn descend_to_byte(&mut self, _k: u8) {}
 }
 
 impl ZipperPath for NullZipper {

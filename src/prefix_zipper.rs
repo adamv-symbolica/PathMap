@@ -9,7 +9,6 @@ use crate::zipper::*;
 #[derive(Clone)]
 enum PrefixPos {
     Prefix { valid: usize },
-    PrefixOff { valid: usize, invalid: usize },
     Source,
 }
 
@@ -19,10 +18,6 @@ impl PrefixPos {
     //     matches!(self, PrefixPos::Prefix {..})
     // }
     #[inline]
-    fn is_invalid(&self) -> bool {
-        matches!(self, PrefixPos::PrefixOff {..})
-    }
-    #[inline]
     fn is_source(&self) -> bool {
         matches!(self, PrefixPos::Source)
     }
@@ -30,7 +25,6 @@ impl PrefixPos {
     fn prefixed_depth(&self) -> Option<usize> {
         match self {
             PrefixPos::Prefix { valid } => Some(*valid),
-            PrefixPos::PrefixOff { valid, invalid } => Some(*valid + *invalid),
             PrefixPos::Source => None,
         }
     }
@@ -46,7 +40,7 @@ impl PrefixPos {
 /// let mut rz = PrefixZipper::new(b"origin.prefix.", map.read_zipper());
 /// rz.set_root_prefix_path(b"origin.").unwrap();
 ///
-/// rz.descend_to(b"prefix.A");
+/// assert!(rz.try_descend_to(b"prefix.A"));
 /// assert_eq!(rz.path_exists(), true);
 /// assert_eq!(rz.origin_path(), b"origin.prefix.A");
 /// assert_eq!(rz.path(), b"prefix.A");
@@ -138,20 +132,6 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
     }
 
     fn ascend_n(&mut self, mut steps: usize) -> Result<(), usize> {
-        if let PrefixPos::PrefixOff { valid, mut invalid } = self.position {
-            if invalid > steps {
-                invalid -= steps;
-                self.position = PrefixPos::PrefixOff { valid, invalid };
-                return Ok(());
-            }
-            steps -= invalid;
-            self.set_valid(valid.saturating_sub(steps));
-            return if let Some(remaining) = steps.checked_sub(valid) {
-                Err(remaining)
-            } else {
-                Ok(())
-            };
-        }
         if self.position.is_source() {
             //The source reports how far it moved, so there's no need to measure its path
             let ascended = self.source.ascend(steps);
@@ -213,7 +193,6 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
                 }
                 Some(&path[rest_prefix.len()..])
             }
-            PrefixPos::PrefixOff { .. } => None,
         }
     }
 
@@ -223,7 +202,6 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
     pub fn prefix_path_below_focus(&self) -> Option<&[u8]> {
         match self.position {
             PrefixPos::Prefix { valid } => Some( &self.prefix[self.origin_depth + valid..] ),
-            PrefixPos::PrefixOff { valid: _, invalid: _ } => None,
             PrefixPos::Source => Some(&[]),
         }
     }
@@ -337,7 +315,6 @@ impl<'prefix, Z> Zipper for PrefixZipper<'prefix, Z>
             //The source stays at its root while the focus is in the prefix, and the prefix only
             // exists if the source's root does
             PrefixPos::Prefix {..} => self.source.path_exists(),
-            PrefixPos::PrefixOff {..} => false,
             PrefixPos::Source => self.source.path_exists(),
         }
     }
@@ -350,7 +327,6 @@ impl<'prefix, Z> Zipper for PrefixZipper<'prefix, Z>
     fn child_count(&self) -> usize {
         match self.position {
             PrefixPos::Prefix {..} => self.source.path_exists() as usize,
-            PrefixPos::PrefixOff {..} => 0,
             PrefixPos::Source => self.source.child_count(),
         }
     }
@@ -361,7 +337,6 @@ impl<'prefix, Z> Zipper for PrefixZipper<'prefix, Z>
                 ByteMask::from(byte)
             },
             PrefixPos::Prefix {..} => ByteMask::EMPTY,
-            PrefixPos::PrefixOff {..} => ByteMask::EMPTY,
             PrefixPos::Source => self.source.child_mask(),
         }
     }
@@ -379,7 +354,6 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
     fn at_root(&self) -> bool {
         match self.position {
             PrefixPos::Prefix { valid } => valid == 0,
-            PrefixPos::PrefixOff {..} => false,
             PrefixPos::Source => self.prefix.len() <= self.origin_depth && self.source.at_root(),
         }
     }
@@ -401,10 +375,26 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
         self.source.val_count()
     }
 
-    fn descend_to_existing<K: AsRef<[u8]>>(&mut self, patho: K) -> usize {
-        if self.position.is_invalid() {
-            return 0;
+    fn try_descend_to<K: AsRef<[u8]>>(&mut self, path: K) -> bool {
+        let path = path.as_ref();
+        if let PrefixPos::Prefix { valid } = self.position {
+            let rest = &self.prefix[self.origin_depth + valid..];
+            let prefix_len = rest.len().min(path.len());
+            if !self.source.path_exists() || rest[..prefix_len] != path[..prefix_len] {
+                return false;
+            }
+            if path.len() > prefix_len && !self.source.try_descend_to(&path[prefix_len..]) {
+                return false;
+            }
+            self.set_valid(valid + prefix_len);
+        } else if !self.source.try_descend_to(path) {
+            return false;
         }
+        self.path.extend_from_slice(path);
+        true
+    }
+
+    fn descend_to_existing<K: AsRef<[u8]>>(&mut self, patho: K) -> usize {
         let mut descended = 0;
         let mut path = patho.as_ref();
         if let PrefixPos::Prefix { valid } = &self.position {
@@ -422,36 +412,13 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
         descended
     }
 
-    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
-        let mut path = path.as_ref();
-        let existing = self.descend_to_existing(path);
-        path = &path[existing..];
-        if path.is_empty() {
-            return;
-        }
-        self.path.extend_from_slice(&path);
-        self.position = match self.position {
-            PrefixPos::Prefix { valid } =>
-                PrefixPos::PrefixOff { valid, invalid: path.len() },
-            PrefixPos::PrefixOff { valid, invalid } =>
-                PrefixPos::PrefixOff { valid, invalid: invalid + path.len() },
-            PrefixPos::Source => {
-                self.source.descend_to(path);
-                PrefixPos::Source
-            },
-        };
-    }
 
-    #[inline]
-    fn descend_to_byte(&mut self, k: u8) {
-        self.descend_to([k])
-    }
 
     fn descend_indexed_byte(&mut self, child_idx: usize) -> Option<u8> {
         let mask = self.child_mask();
         let byte = mask.indexed_bit::<true>(child_idx)?;
-        self.descend_to_byte(byte);
-        debug_assert!(self.path_exists());
+        // SAFETY: The byte was selected from this focus's child mask.
+        unsafe { self.descend_to_byte_unchecked(byte) };
         Some(byte)
     }
 
@@ -461,9 +428,6 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
     }
 
     fn descend_until_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
-        if self.position.is_invalid() {
-            return false;
-        }
         //Consuming the remainder of the prefix is itself a movement, so it must be reflected in the
         // return value even when the source zipper can't descend any further
         let descended_prefix = self.consume_prefix(obs);
@@ -518,6 +482,31 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
         self.path.truncate(self.path.len() - ascended);
         ascended
     }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool {
+        if let PrefixPos::Prefix { valid } = self.position {
+            if !self.source.path_exists() || self.prefix[self.origin_depth + valid] != k {
+                return false;
+            }
+            self.set_valid(valid + 1);
+        } else if !self.source.descend_to_existing_byte(k) {
+            return false;
+        }
+        self.path.push(k);
+        true
+    }
+
+    #[inline]
+    unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
+        if let PrefixPos::Prefix { valid } = self.position {
+            debug_assert_eq!(self.prefix[self.origin_depth + valid], k);
+            debug_assert!(self.source.path_exists());
+            self.set_valid(valid + 1);
+        } else {
+            // SAFETY: At a source position the two masks are the same.
+            unsafe { self.source.descend_to_byte_unchecked(k) };
+        }
+        self.path.push(k);
+    }
 }
 
 impl<'prefix, Z> ZipperPath for PrefixZipper<'prefix, Z>
@@ -548,15 +537,6 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
         let found = 'search: {
             //Inside the source, delegate directly without checking the prefix or path existence.
             if !self.position.is_source() {
-                if let PrefixPos::PrefixOff { valid, invalid } = self.position {
-                    let mismatch = self.origin_depth + valid;
-                    if self.path[mismatch] >= self.prefix[mismatch] {
-                        break 'search false;
-                    }
-                    //The source sorts after the focus; retract the invalid suffix before entering it.
-                    self.ascend(invalid);
-                    obs.ascend(invalid);
-                }
                 if self.consume_prefix(obs) && self.source.is_val() {
                     break 'search true;
                 }
@@ -572,9 +552,6 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
     }
 
     fn descend_last_path_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
-        if self.position.is_invalid() {
-            return false;
-        }
         //As in `descend_until`, consuming the prefix is movement in its own right
         let descended_prefix = self.consume_prefix(obs);
         descended_prefix | self.source.descend_last_path_observed(&mut (&mut self.path, &mut *obs))
@@ -584,7 +561,7 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
         if k == 0 {
             return false;
         }
-        if self.position.is_invalid() || !self.source.path_exists() {
+        if !self.source.path_exists() {
             return false;
         }
         //The prefix is a single forced path, so the bytes it contributes always exist and never
@@ -615,11 +592,6 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
         if depth < k {
             self.reset();
             obs.ascend(depth);
-            return false;
-        }
-        if self.position.is_invalid() {
-            self.ascend(k);
-            obs.ascend(k);
             return false;
         }
         //Only the portion of `k` inside the source can have alternatives to step to, so `k` is
@@ -659,22 +631,21 @@ impl<'prefix, Z, V> ZipperForking<V> for PrefixZipper<'prefix, Z>
         Z: ZipperIteration + ZipperForking<V>
 {
     type ReadZipperT<'a> = PrefixZipper<'prefix, Z::ReadZipperT<'a>> where Self: 'a;
-    fn fork_read_zipper<'a>(&'a self) -> Option<<Self as ZipperForking<V>>::ReadZipperT<'a>> {
-        if !self.path_exists() { return None; }
+    fn fork_read_zipper<'a>(&'a self) -> Self::ReadZipperT<'a> {
+        debug_assert!(self.path_exists());
         // Keep the path to the new root for absolute paths and reset. Only the
         // prefix after that root remains part of the child's traversal space.
         let (prefix, position) = match self.position {
             PrefixPos::Prefix {..} => (self.prefix.clone(), PrefixPos::Prefix { valid: 0 }),
             PrefixPos::Source => (Cow::Owned(self.path.clone()), PrefixPos::Source),
-            PrefixPos::PrefixOff {..} => return None,
         };
-        Some(PrefixZipper {
+        PrefixZipper {
             path: self.path.clone(),
             position,
-            source: self.source.fork_read_zipper()?,
+            source: self.source.fork_read_zipper(),
             prefix,
             origin_depth: self.path.len(),
-        })
+        }
     }
 }
 
@@ -691,7 +662,7 @@ impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'static, Z, A: Allocator + 's
             if prefix_path.len() > 0 {
                 let temp_map = self.try_make_map();
                 return temp_map.and_then(|map| {
-                    let mut owned_z: ReadZipperOwned<V, A> = map.into_read_zipper(b"");
+                    let mut owned_z: ReadZipperOwned<V, A> = map.into_read_zipper_at_root();
                     owned_z.take_core()
                 })
             } else {
@@ -801,6 +772,7 @@ crate::zipper::impl_zipper_debug!(
 
 #[cfg(test)]
 mod tests {
+    use crate::zipper::{Floating, ZipperFloating};
     use super::PrefixZipper;
     use crate::trie_map::PathMap;
     use crate::zipper::Zipper;
@@ -818,7 +790,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            let mut z = PrefixZipper::new(path.to_vec(), btm.read_zipper_at_path(path));
+            let mut z = PrefixZipper::new(path.to_vec(), btm.read_zipper_at_path(path).unwrap());
             z.set_root_prefix_path(path).unwrap();
             z
         }
@@ -829,7 +801,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            let mut z = PrefixZipper::new(path.to_vec(), btm.read_zipper_at_path(path));
+            let mut z = PrefixZipper::new(path.to_vec(), btm.read_zipper_at_path(path).unwrap());
             z.set_root_prefix_path(path).unwrap();
             z
         }
@@ -843,7 +815,7 @@ mod tests {
         let btm: PathMap<()> = keys.iter().map(|k| (k, ())).collect();
 
         let make = || {
-            let mut z = PrefixZipper::new(b"pre.fix.".to_vec(), btm.read_zipper_at_path(b"pre.fix."));
+            let mut z = PrefixZipper::new(b"pre.fix.".to_vec(), btm.read_zipper_at_path(b"pre.fix.").unwrap());
             //Only `pre.` is the root prefix, so `fix.` remains part of the zipper's own path
             z.set_root_prefix_path(b"pre.").unwrap();
             z
@@ -890,7 +862,7 @@ mod tests {
         assert_eq!(&obs[..], z.path());
 
         //A missing path within the prefix also rewinds to the common root.
-        let mut z = make();
+        let mut z = Floating::new(make());
         z.descend_to(b"fix.x");
         let mut obs = z.path().to_vec();
         assert!(!z.to_next_k_path_observed(2, &mut obs));
@@ -915,9 +887,10 @@ mod tests {
     #[test]
     fn prefix_zipper_to_next_val_from_missing_path() {
         fn check<Z: ZipperIteration + ZipperPath + ZipperAbsolutePath>(
-            mut z: Z, materialized: &PathMap<u64>, origin: &[u8], start: &[u8],
+            z: Z, materialized: &PathMap<u64>, origin: &[u8], start: &[u8],
         ) {
-            let mut expected = materialized.read_zipper_at_path(origin);
+            let mut z = Floating::new(z);
+            let mut expected = Floating::from_at_path(origin, materialized.read_zipper_at_path(origin));
             z.descend_to(start);
             expected.descend_to(start);
             let mut observed = start.to_vec();
@@ -1065,7 +1038,7 @@ mod tests {
         let mut rz = PrefixZipper::new(b"prefix", map.read_zipper());
 
         //Validate that `val_at` and `get_val_at` do the right thing when the focus is in the wrapped zipper
-        rz.descend_to(b"prefix");
+        rz.try_descend_to(b"prefix");
         assert_eq!(rz.val_at(b"0000"), Some(&4));
         assert_eq!(rz.get_val_at(b"0000"), Some(&4));
 
@@ -1107,7 +1080,7 @@ mod tests {
     fn prefix_zipper_over_missing_source() {
         let mut map = PathMap::<u64>::new();
         map.set_val_at(&[0u8], 1);
-        let mut z = PrefixZipper::new(&[0u8, 7][..], map.read_zipper_at_path(&[5u8]));
+        let mut z = PrefixZipper::new(&[0u8, 7][..], Floating::from_at_path([5], map.read_zipper_at_path([5])));
         assert!(!z.path_exists());
         assert_eq!(z.child_count(), 0);
         assert_eq!(z.descend_first_byte(), None);
@@ -1117,7 +1090,7 @@ mod tests {
         assert!(!z.descend_first_k_path(1));
         assert_eq!(z.path(), &[] as &[u8]);
         assert_eq!(z.descend_to_existing(&[0u8, 7]), 0);
-        z.descend_to(&[0u8]);
+        z.try_descend_to(&[0u8]);
         assert!(!z.path_exists());
         assert_eq!(z.descend_first_byte(), None);
 
@@ -1163,10 +1136,11 @@ mod tests {
                     };
                     let mut z = PrefixZipper::new(prefix, map.read_zipper());
                     z.set_root_prefix_path(origin).unwrap();
-                    z.descend_to(&at[origin.len()..]);
-                    let fork = z.fork_read_zipper();
-                    assert_eq!(fork.is_some(), z.path_exists(), "{at:?}");
-                    let Some(mut f) = fork else { continue };
+                    if !z.try_descend_to(&at[origin.len()..]) {
+                        assert!(z.at_root(), "{at:?}");
+                        continue;
+                    }
+                    let mut f = z.fork_read_zipper();
                     assert!(f.at_root(), "{at:?}");
                     assert_eq!(f.path_exists(), z.path_exists(), "{at:?}");
                     assert_eq!(f.path(), b"");
@@ -1176,23 +1150,21 @@ mod tests {
                     assert_eq!(f.prefix_path_below_focus(), z.prefix_path_below_focus());
                     assert_eq!(steps(&mut f), want, "{at:?}");
                     f.reset();
-                    f.descend_to(&[1u8, 1]);
-                    assert_eq!(f.ascend(5), 2, "{at:?}");
+                    assert!(!f.try_descend_to([1, 1]), "{at:?}");
+                    assert_eq!(f.ascend(5), 0, "{at:?}");
                     assert!(f.at_root(), "{at:?}");
-                    f.descend_to(&[1u8, 1]);
-                    f.reset();
                     assert_eq!(f.origin_path(), at);
                     assert_eq!(f.get_val(), z.get_val());
 
-                    f.descend_to(&[2u8, 3, 5, 6][at.len()..]);
-                    let mut nested = f.fork_read_zipper().unwrap();
+                    assert!(f.try_descend_to(&[2u8, 3, 5, 6][at.len()..]));
+                    let mut nested = f.fork_read_zipper();
                     assert!(nested.at_root());
                     assert_eq!(nested.path(), b"");
                     assert_eq!(nested.root_prefix_path(), &[2u8, 3, 5, 6]);
                     assert_eq!(nested.get_val(), Some(&2));
                     assert_eq!(nested.ascend(1), 0);
-                    nested.descend_to(&[9u8]);
-                    assert!(nested.fork_read_zipper().is_none());
+                    assert!(!nested.try_descend_to([9]));
+                    assert!(nested.at_root());
                     nested.reset();
                     assert_eq!(nested.get_val(), Some(&2));
                 }
@@ -1201,11 +1173,11 @@ mod tests {
         //An empty prefix, including a fork after descending into the source
         let mut z = PrefixZipper::new(&[][..], map.read_zipper());
         z.set_root_prefix_path(&[]).unwrap();
-        let mut f = z.fork_read_zipper().expect("focus path exists");
+        let mut f = z.fork_read_zipper();
         assert_eq!(steps(&mut f), vec![vec![5], vec![5, 6]]);
         f.reset();
-        f.descend_to(&[5u8]);
-        let mut nested = f.fork_read_zipper().unwrap();
+        assert!(f.try_descend_to([5]));
+        let mut nested = f.fork_read_zipper();
         assert!(nested.at_root());
         assert_eq!(nested.path(), b"");
         assert_eq!(nested.root_prefix_path(), &[5u8]);

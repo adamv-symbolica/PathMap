@@ -197,6 +197,42 @@ def valAt (t : PathMap V) (p : Path) : Option V := (t.entryAt p).val
 dangling paths (locations with no value and no children). -/
 def pathExists (t : PathMap V) (p : Path) : Bool := (t.entryAt p).present
 
+theorem pathExists_iff_mem_paths (t : PathMap V) (p : Path) :
+    t.pathExists p = true ↔ p ∈ t.paths := by
+  have h : t.pathExists p = (t.entries.lookup p).isSome := by
+    unfold pathExists entryAt
+    cases t.entries.lookup p with
+    | none => rfl
+    | some v => cases v <;> rfl
+  rw [h, List.lookup_isSome_iff]
+  constructor
+  · rintro ⟨kv, hm, he⟩
+    exact List.mem_map.mpr ⟨kv, hm, (eq_of_beq he).symm⟩
+  · intro hm
+    obtain ⟨kv, hm, he⟩ := List.mem_map.mp hm
+    exact ⟨kv, hm, beq_iff_eq.mpr he.symm⟩
+
+/-- A property of the canonical trie at the boundary between maps and cursors. -/
+def PrefixClosed (t : PathMap V) : Prop :=
+  ∀ {p q : Path}, p <+: q → t.pathExists q = true → t.pathExists p = true
+
+theorem mk'_prefixClosed (vals : List (Path × V)) (ps : List Path) :
+    (mk' vals ps).PrefixClosed := by
+  intro p q hp hq
+  rw [pathExists_iff_mem_paths] at hq ⊢
+  have pathsEq : (mk' vals ps).paths = Path.sortDedup
+      ((([] : Path) :: (ps ++ (normVals vals).map (·.1))).flatMap Path.prefixes) := by
+    simp [mk', paths, List.map_map, Function.comp_def]
+  rw [pathsEq, Path.mem_sortDedup_iff, List.mem_flatMap] at hq ⊢
+  obtain ⟨r, hr, hqr⟩ := hq
+  exact ⟨r, hr, (Path.mem_prefixes_iff p r).mpr (hp.trans ((Path.mem_prefixes_iff q r).mp hqr))⟩
+
+theorem empty_prefixClosed : (empty : PathMap V).PrefixClosed := by
+  intro p q hp hq
+  rw [pathExists_iff_mem_paths] at hq ⊢
+  simp [empty, paths] at hq ⊢
+  simpa [hq] using hp
+
 /-- `Zipper::child_mask`: the bytes `b` for which `p ++ [b]` exists. -/
 def childMask (t : PathMap V) (p : Path) : ByteMask :=
   ByteMask.ofList <| t.paths.filterMap fun q =>

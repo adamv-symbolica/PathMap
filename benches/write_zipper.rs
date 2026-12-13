@@ -67,10 +67,14 @@ fn spine_trie(branching: usize) -> (PathMap<u64>, Vec<Vec<u8>>) {
 }
 
 /// Descends from the root to the end of each path
-fn descend_to_each<Z: ZipperMoving>(z: &mut Z, paths: &[Vec<u8>]) -> usize {
+fn descend_to_each<Z: ZipperMoving>(
+    z: &mut Z,
+    paths: &[Vec<u8>],
+    mut descend: impl FnMut(&mut Z, &[u8]),
+) -> usize {
     let mut found = 0;
     for path in paths {
-        z.descend_to(path);
+        descend(z, path);
         found += z.is_val() as usize;
         z.reset();
     }
@@ -81,13 +85,19 @@ fn descend_to_each<Z: ZipperMoving>(z: &mut Z, paths: &[Vec<u8>]) -> usize {
 #[divan::bench(args = BRANCHING)]
 fn shared_descend_to_rz(bencher: Bencher, branching: usize) {
     let (map, paths) = spine_trie(branching);
-    bencher.bench_local(|| descend_to_each(&mut black_box(&map).read_zipper(), &paths));
+    bencher.bench_local(|| {
+        descend_to_each(&mut black_box(&map).read_zipper(), &paths, |z, path| {
+            z.try_descend_to(path);
+        })
+    });
 }
 
 #[divan::bench(args = BRANCHING)]
 fn shared_descend_to_wz_owned(bencher: Bencher, branching: usize) {
     let (mut map, paths) = spine_trie(branching);
-    bencher.bench_local(|| descend_to_each(&mut black_box(&mut map).write_zipper(), &paths));
+    bencher.bench_local(|| {
+        descend_to_each(&mut black_box(&mut map).write_zipper(), &paths, |z, path| z.descend_to(path))
+    });
 }
 
 /// The first descent through shared nodes leaves the map it went through owning a private copy of
@@ -98,13 +108,13 @@ fn shared_descend_to_wz_owned(bencher: Bencher, branching: usize) {
 fn shared_descend_to_wz_shared(bencher: Bencher, branching: usize) {
     let (map, paths) = spine_trie(branching);
     bencher.with_inputs(|| map.clone()).bench_local_values(|mut map| {
-        black_box(descend_to_each(&mut map.write_zipper(), &paths));
+        black_box(descend_to_each(&mut map.write_zipper(), &paths, |z, path| z.descend_to(path)));
         map
     });
 }
 
 /// Descends from the root to the end of each path, and sets the value there
-fn set_val_at_each<Z: ZipperMoving + ZipperWriting<u64>>(z: &mut Z, paths: &[Vec<u8>]) -> usize {
+fn set_val_at_each<Z: ZipperWriting<u64>>(z: &mut Z, paths: &[Vec<u8>]) -> usize {
     let mut replaced = 0;
     for path in paths {
         z.descend_to(path);

@@ -311,6 +311,15 @@ pub(crate) trait TrieNode<V: Clone + Send + Sync, A: Allocator>: TrieNodeDowncas
     /// prefix should be an entire path to the onward link or to the next branch
     fn first_child_from_key(&self, key: &[u8]) -> (Option<&[u8]>, Option<TaggedNodeRef<'_, V, A>>);
 
+    /// Returns the first compressed edge if the focus has a single child.
+    fn only_child_from_key(&self, key: &[u8]) -> (Option<&[u8]>, Option<TaggedNodeRef<'_, V, A>>) {
+        if self.count_branches(key) == 1 {
+            self.first_child_from_key(key)
+        } else {
+            (None, None)
+        }
+    }
+
     /// Returns the number of onward (child) paths within a node from a specified key
     ///
     /// If the node doesn't contain the key, this method returns 0.
@@ -1446,15 +1455,16 @@ mod tagged_node_ref {
                 Self::EmptyNode => <EmptyNode as TrieNode<V, A>>::nth_child_from_key(&EMPTY_NODE, key, n),
             }
         }
-        pub fn first_child_from_key(&self, key: &[u8]) -> (Option<&'a [u8]>, Option<TaggedNodeRef<'a, V, A>>) {
+        #[inline]
+        pub fn only_child_from_key(&self, key: &[u8]) -> (Option<&'a [u8]>, Option<TaggedNodeRef<'a, V, A>>) {
             match self {
-                Self::DenseByteNode(node) => node.first_child_from_key(key),
-                Self::LineListNode(node) => node.first_child_from_key(key),
+                Self::DenseByteNode(node) => node.only_child_from_key(key),
+                Self::LineListNode(node) => node.only_child_from_key(key),
                 #[cfg(feature = "bridge_nodes")]
-                Self::BridgeNode(node) => node.first_child_from_key(key),
-                Self::CellByteNode(node) => node.first_child_from_key(key),
-                Self::TinyRefNode(node) => node.first_child_from_key(key),
-                Self::EmptyNode => <EmptyNode as TrieNode<V, A>>::first_child_from_key(&EMPTY_NODE, key),
+                Self::BridgeNode(node) => node.only_child_from_key(key),
+                Self::CellByteNode(node) => node.only_child_from_key(key),
+                Self::TinyRefNode(node) => node.only_child_from_key(key),
+                Self::EmptyNode => <EmptyNode as TrieNode<V, A>>::only_child_from_key(&EMPTY_NODE, key),
             }
         }
         #[inline(always)]
@@ -2100,14 +2110,16 @@ mod tagged_node_ref {
             }
         }
 
-        pub fn first_child_from_key(&self, key: &[u8]) -> (Option<&'a [u8]>, Option<TaggedNodeRef<'a, V, A>>) {
+
+        #[inline]
+        pub fn only_child_from_key(&self, key: &[u8]) -> (Option<&'a [u8]>, Option<TaggedNodeRef<'a, V, A>>) {
             let (ptr, tag) = self.ptr.get_raw_parts();
             match tag {
                 EMPTY_NODE_TAG => (None, None),
-                DENSE_BYTE_NODE_TAG => unsafe{ &*ptr.cast::<DenseByteNode<V, A>>() }.first_child_from_key(key),
-                LINE_LIST_NODE_TAG => unsafe{ &*ptr.cast::<LineListNode<V, A>>() }.first_child_from_key(key),
-                CELL_BYTE_NODE_TAG => unsafe{ &*ptr.cast::<CellByteNode<V, A>>() }.first_child_from_key(key),
-                TINY_REF_NODE_TAG => unsafe{ &*ptr.cast::<TinyRefNode<V, A>>() }.first_child_from_key(key),
+                DENSE_BYTE_NODE_TAG => unsafe{ &*ptr.cast::<DenseByteNode<V, A>>() }.only_child_from_key(key),
+                LINE_LIST_NODE_TAG => unsafe{ &*ptr.cast::<LineListNode<V, A>>() }.only_child_from_key(key),
+                CELL_BYTE_NODE_TAG => unsafe{ &*ptr.cast::<CellByteNode<V, A>>() }.only_child_from_key(key),
+                TINY_REF_NODE_TAG => unsafe{ &*ptr.cast::<TinyRefNode<V, A>>() }.only_child_from_key(key),
                 _ => unsafe{ unreachable_unchecked() }
             }
         }
@@ -3488,6 +3500,7 @@ mod tests {
         let mut map = PathMap::<()>::new();
         let zh = map.zipper_head();
         let rz = zh.read_zipper_at_borrowed_path(b"A").unwrap();
+        assert!(rz.is_none());
         let wz = zh.write_zipper_at_exclusive_path(b"Z").unwrap();
         drop(rz);
         drop(wz);

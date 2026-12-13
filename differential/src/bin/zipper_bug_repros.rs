@@ -86,7 +86,7 @@ fn run(name: &str) {
             let mut src = PathMap::<u64>::new();
             src.insert(&[0u8, 0, 0, 0], 7);
             let mut rz = src.read_zipper();
-            rz.descend_to(&[0u8]);
+            assert!(rz.try_descend_to([0]));
             println!("  source at [0]: child_count={} val_count={} make_map={}",
                      rz.child_count(), rz.val_count(), vals(&rz.make_map()));
 
@@ -116,12 +116,11 @@ fn run(name: &str) {
 
             type Rz<'a> = pathmap::zipper::ReadZipperUntracked<'a, 'static, u64>;
             let ways: Vec<(&str, Box<dyn Fn(&mut Rz)>)> = vec![
-                ("descend_to([0])", Box::new(|z: &mut Rz| { z.descend_to(&[0u8]); })),
-                ("descend_to_byte(0)", Box::new(|z: &mut Rz| { z.descend_to_byte(0); })),
-                ("descend_indexed_byte(0)", Box::new(|z: &mut Rz| { z.descend_indexed_byte(0); })),
+                ("try_descend_to([0])", Box::new(|z: &mut Rz| { z.try_descend_to([0]); })),
+                                ("descend_indexed_byte(0)", Box::new(|z: &mut Rz| { z.descend_indexed_byte(0); })),
                 ("descend_last_byte()", Box::new(|z: &mut Rz| { z.descend_last_byte(); })),
                 ("descend_to_existing_byte(0)", Box::new(|z: &mut Rz| { z.descend_to_existing_byte(0); })),
-                ("move_to_path([0])", Box::new(|z: &mut Rz| { z.move_to_path(&[0u8]); })),
+                ("move_to_existing_path([0])", Box::new(|z: &mut Rz| { z.move_to_existing_path([0]); })),
                 ("descend_first_byte()", Box::new(|z: &mut Rz| { z.descend_first_byte(); })),
                 ("to_next_step()", Box::new(|z: &mut Rz| { z.to_next_step(); })),
                 ("descend_first_k_path(1)", Box::new(|z: &mut Rz| { z.descend_first_k_path(1); })),
@@ -159,7 +158,7 @@ fn run(name: &str) {
                      a.path(), if an.is_none() { "   <-- BROKEN" } else { "" });
 
             let mut b = m.read_zipper();
-            b.descend_to(&[1u8]);
+            assert!(b.try_descend_to([1]));
             let bp = b.to_prev_sibling_byte();
             let bn = b.to_next_sibling_byte();
             println!("  reached [1] by descend_to:    prev -> {bp:?}, then next -> {bn:?} at {:?}",
@@ -172,12 +171,8 @@ fn run(name: &str) {
         "root_escape" => {
             let mut map = PathMap::<u64>::new();
             map.insert(&[0u8, 0, 3], 161);
-            let mut rz = map.read_zipper_at_path(&[0u8, 0, 1]);
-            println!("  root=[0,0,1] exists={} origin={:?}", rz.path_exists(), rz.origin_path());
-            let moved = rz.to_next_sibling_byte();
-            println!("  to_next_sibling_byte->{moved:?} at_root={} path={:?} origin={:?} val={:?}",
-                     rz.at_root(), rz.path(), rz.origin_path(), rz.val());
-            println!("  <-- the zipper is reading [0,0,3], outside its own root");
+            assert!(map.read_zipper_at_path([0, 0, 1]).is_none());
+            println!("  missing root was rejected");
         }
 
         // Documented as the inverse of `drop_head`; with an empty prefix it must
@@ -227,7 +222,7 @@ fn run(name: &str) {
         "empty_node_leak" => {
             let mut map = PathMap::<u64>::new();
             let mut wz = map.write_zipper();
-            wz.descend_to(&[0u8]);
+            wz.try_descend_to([0]);
             println!("  create_path->{}", wz.create_path());
             println!("  focus: exists={} child_count={} val={:?}",
                      wz.path_exists(), wz.child_count(), wz.val());
@@ -259,7 +254,7 @@ fn run(name: &str) {
         "to_next_k_path_borrowed" => {
             let mut map = PathMap::<u64>::new();
             map.insert(b"ab", 1u64);
-            let mut rz = map.read_zipper_at_borrowed_path(b"ab");
+            let mut rz = map.read_zipper_at_borrowed_path(b"ab").unwrap();
             println!("  to_next_k_path(1) on a borrowed-path zipper -> {}", rz.to_next_k_path(1));
         }
 
@@ -297,9 +292,8 @@ fn run(name: &str) {
                     let mut d = dst.clone();
                     {
                         let mut wz = d.write_zipper_at_path(at);
-                        let mut rz = src.read_zipper();
-                        rz.descend_to(at);
-                        wz.graft(&rz);
+                        let rz = src.read_zipper();
+                        wz.graft(&rz.trie_ref_at_path(at));
                     }
                     d.iter().map(|(k, v)| (k, *v)).collect::<Vec<(Vec<u8>, u64)>>()
                 }))

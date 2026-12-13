@@ -76,7 +76,8 @@ def rootPrefixPath : Path := z.root
 
 /-- All locations of the zipper's subtrie, relative to its root, in depth-first
 order.  This is the zipper's entire visible universe. -/
-def subPaths : List Path := (z.trie.subtrie z.root).paths
+def subPaths : List Path :=
+  if z.trie.pathExists z.root then z.trie.paths.filterMap (Path.stripPrefix z.root) else [[]]
 
 /-! ## `trait Zipper` -/
 
@@ -161,6 +162,11 @@ def descendToByte (b : UInt8) : Zip V := z.descendTo [b]
 def descendToCheck (k : Path) : Bool × Zip V :=
   let z' := z.descendTo k
   (z'.pathExists, z')
+
+/-- Descend by the full path on a hit, preserving the starting focus on a miss. -/
+def tryDescendTo (k : Path) : Bool × Zip V :=
+  let next := z.descendTo k
+  if next.pathExists then (true, next) else (false, z)
 
 /-- `ZipperMoving::descend_to_existing`: descend byte by byte, stopping where the
 path stops existing.  Returns the number of bytes actually descended. -/
@@ -332,6 +338,11 @@ def moveToPath (p : Path) : Nat × Zip V :=
     (fun i => p[i]? == z.path[i]?)).length
   (overlap, { z with path := p })
 
+/-- Move to the longest existing prefix, reporting the overlap with the old path.
+This operation starts at an existing focus. -/
+def moveToExistingPath (p : Path) : Nat × Zip V :=
+  ((z.moveToPath p).1, (z.reset.descendToExisting p).2)
+
 /-! ## `trait ZipperMoving` — depth-first stepping -/
 
 /-- `ZipperMoving::to_next_step`: the next existing location in depth-first
@@ -425,5 +436,457 @@ over a snapshot of the same trie, or `none` when the focus path does not exist. 
 def forkReadZipper : Option (Zip V) :=
   if z.pathExists then some { z with root := z.focus, path := [] } else none
 
+/-- A partial descent from an existing position reaches an existing position. -/
+theorem descendToExisting_exists (k : Path) (h : z.pathExists = true) :
+    (z.descendToExisting k).2.pathExists = true := by
+  unfold descendToExisting
+  let candidates := (List.range (k.length + 1)).filter
+    (fun j => (z.descendTo (k.take j)).pathExists)
+  change (z.descendTo (k.take (candidates.getLast?.getD 0))).pathExists = true
+  cases e : candidates.getLast? with
+  | none => simpa [e, descendTo] using h
+  | some j =>
+      have mem := List.mem_of_getLast? e
+      have valid := (List.mem_filter.mp mem).2
+      simpa [e] using valid
+
+/-- A child-mask hit is exactly the condition for a checked byte to succeed. -/
+theorem descendToByte_exists_of_mem_mask {b : UInt8} (hb : b ∈ z.childMask) :
+    (z.descendToByte b).pathExists = true := by
+  rw [childMask, PathMap.childMask, ByteMask.mem_ofList, List.mem_filterMap] at hb
+  obtain ⟨q, hq, hbyte⟩ := hb
+  split at hbyte
+  · rename_i tail he
+    replace hbyte := Option.some.inj hbyte
+    subst b
+    have hpath := Path.append_of_stripPrefix z.focus q _ he
+    have he : (z.descendToByte tail).focus = q := by
+      simpa [focus, descendToByte, descendTo, List.append_assoc] using hpath.symm
+    change z.trie.pathExists (z.descendToByte tail).focus = true
+    rw [he]
+    exact (PathMap.pathExists_iff_mem_paths z.trie q).mpr hq
+  · contradiction
+
+theorem checkedByte_eq_of_mem_mask {b : UInt8} (hb : b ∈ z.childMask) :
+    z.descendToExistingByte b = (true, z.descendToByte b) := by
+  simp [descendToExistingByte, z.descendToByte_exists_of_mem_mask hb]
+
+theorem atPath_exists_of_mem_subPaths (hroot : z.reset.pathExists = true)
+    {q : Path} (hq : q ∈ z.subPaths) : (z.atPath q).pathExists = true := by
+  have h : z.trie.pathExists z.root = true := by simpa [reset, pathExists, focus] using hroot
+  rw [subPaths, if_pos h] at hq
+  obtain ⟨p, hp, hstrip⟩ := List.mem_filterMap.mp hq
+  have he := Path.append_of_stripPrefix z.root p q hstrip
+  simpa [atPath, pathExists, focus, ← he] using
+    (PathMap.pathExists_iff_mem_paths z.trie p).mpr hp
+
+variable (closed : z.trie.PrefixClosed)
+
+include closed in
+theorem atPath_exists_of_prefix (h : z.pathExists = true) {p : Path}
+    (hp : p <+: z.path) : (z.atPath p).pathExists = true := by
+  apply closed _ h
+  obtain ⟨tail, he⟩ := hp
+  exact ⟨tail, by simpa [atPath, focus, List.append_assoc] using congrArg (z.root ++ ·) he⟩
+
+include closed in
+theorem reset_exists (h : z.pathExists = true) : z.reset.pathExists = true :=
+  z.atPath_exists_of_prefix closed h List.nil_prefix
+
+private theorem exists_of_find (hroot : z.reset.pathExists = true)
+    {p : Path} {f pred : Path → Bool}
+    (h : (z.subPaths.filter f).find? pred = some p) : (z.atPath p).pathExists = true :=
+  z.atPath_exists_of_mem_subPaths hroot (List.mem_filter.mp (List.mem_of_find?_eq_some h)).1
+
+private theorem exists_of_last (hroot : z.reset.pathExists = true)
+    {p : Path} {f : Path → Bool}
+    (h : (z.subPaths.filter f).getLast? = some p) : (z.atPath p).pathExists = true :=
+  z.atPath_exists_of_mem_subPaths hroot (List.mem_filter.mp (List.mem_of_getLast? h)).1
+
+include closed in
+theorem kPathFrom_exists (base k : Nat) (h : z.pathExists = true) :
+    (z.kPathFrom base k).2.pathExists = true := by
+  unfold kPathFrom
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.atPath_exists_of_mem_subPaths (z.reset_exists closed h) (List.mem_of_find?_eq_some hp)
+  · exact z.atPath_exists_of_prefix closed h (List.take_prefix _ _)
+
+include closed in
+theorem descendFirstKPath_exists (k : Nat) (h : z.pathExists = true) :
+    (z.descendFirstKPath k).2.pathExists = true :=
+  z.kPathFrom_exists closed  _ _ h
+
+include closed in
+theorem toNextKPath_exists (k : Nat) (h : z.pathExists = true) :
+    (z.toNextKPath k).2.pathExists = true := by
+  unfold toNextKPath
+  split <;> exact z.kPathFrom_exists closed  _ _ h
+
+include closed in
+theorem moveToExistingPath_exists (p : Path) (h : z.pathExists = true) :
+    (z.moveToExistingPath p).2.pathExists = true :=
+  z.reset.descendToExisting_exists p (z.reset_exists closed h)
+
+include closed in
+theorem ascend_exists (steps : Nat) (h : z.pathExists = true) :
+    (z.ascend steps).2.pathExists = true :=
+  z.atPath_exists_of_prefix closed h (List.take_prefix _ _)
+
+include closed in
+private theorem lastAncestor_exists (h : z.pathExists = true) (f : Path → Bool) :
+    (z.atPath (((Path.properPrefixes z.path).filter f).getLast?.getD [])).pathExists = true := by
+  cases he : ((Path.properPrefixes z.path).filter f).getLast? with
+  | some p =>
+    exact z.atPath_exists_of_prefix closed h
+      (Path.prefix_of_mem_properPrefixes (List.mem_filter.mp (List.mem_of_getLast? he)).1)
+  | none =>
+    exact z.reset_exists closed h
+
+include closed in
+theorem ascendUntil_exists (h : z.pathExists = true) : z.ascendUntil.2.pathExists = true := by
+  unfold ascendUntil
+  split
+  · exact h
+  · exact z.lastAncestor_exists closed h _
+
+include closed in
+theorem ascendUntilBranch_exists (h : z.pathExists = true) :
+    z.ascendUntilBranch.2.pathExists = true := by
+  unfold ascendUntilBranch
+  split
+  · exact h
+  · exact z.lastAncestor_exists closed h _
+
+theorem descendIndexedByte_exists (i : Nat) (h : z.pathExists = true) :
+    (z.descendIndexedByte i).2.pathExists = true := by
+  unfold descendIndexedByte
+  split
+  · rename_i b hb
+    exact z.descendToByte_exists_of_mem_mask (List.mem_of_getElem? hb)
+  · exact h
+
+theorem descendLastByte_exists (h : z.pathExists = true) :
+    z.descendLastByte.2.pathExists = true := by
+  unfold descendLastByte
+  try dsimp only
+  split
+  · exact h
+  · exact z.descendIndexedByte_exists _ h
+
+include closed in
+theorem descendUntil_exists (h : z.pathExists = true) :
+    z.descendUntil.2.pathExists = true := by
+  unfold descendUntil
+  split
+  · exact h
+  · split
+    · rename_i p hp
+      exact z.exists_of_find (z.reset_exists closed h) hp
+    · exact h
+
+private theorem descendUntil_trie : z.descendUntil.2.trie = z.trie := by
+  unfold descendUntil
+  repeat' first | rfl | split
+
+include closed in
+theorem descendUntilMaxBytes_exists (n : Nat) (h : z.pathExists = true) :
+    (z.descendUntilMaxBytes n).2.pathExists = true := by
+  unfold descendUntilMaxBytes
+  split
+  · exact h
+  · dsimp only
+    split
+    · exact z.descendUntil.2.atPath_exists_of_prefix
+        (by rw [z.descendUntil_trie]; exact closed)
+        (z.descendUntil_exists closed h) (List.take_prefix _ _)
+    · exact z.descendUntil_exists closed h
+
+include closed in
+theorem descendToVal_exists (k : Path) (h : z.pathExists = true) :
+    (z.descendToVal k).2.pathExists = true := by
+  let reach := (z.descendToExisting k).1
+  let candidates := (List.range (reach + 1)).filter
+    (fun j => 0 < j && (z.descendTo (k.take j)).isVal)
+  let stop := candidates.head?.getD reach
+  have hstop : stop ≤ reach := by
+    cases he : candidates.head? with
+    | some j =>
+      have hj := List.mem_range.mp (List.mem_filter.mp (List.mem_of_head? he)).1
+      simp only [stop, he, Option.getD_some]
+      omega
+    | none => simp [stop, he]
+  have hp : k.take stop <+: k.take reach := by
+    have htake := List.take_prefix stop (k.take reach)
+    simpa [List.take_take, Nat.min_eq_left hstop] using htake
+  exact (z.descendTo k |>.atPath (z.path ++ k.take reach)).atPath_exists_of_prefix
+    closed (z.descendToExisting_exists k h)
+    ((List.prefix_append_right_inj z.path).mpr hp)
+
+theorem toNextSiblingByte_exists (h : z.pathExists = true) :
+    z.toNextSiblingByte.2.pathExists = true := by
+  unfold toNextSiblingByte
+  split
+  · exact h
+  · split
+    · exact h
+    · dsimp only
+      split
+      · rename_i b hb
+        exact z.ascendByte.2.descendToByte_exists_of_mem_mask (List.mem_filter.mp (List.mem_of_head? hb)).1
+      · exact h
+
+theorem toPrevSiblingByte_exists (h : z.pathExists = true) :
+    z.toPrevSiblingByte.2.pathExists = true := by
+  unfold toPrevSiblingByte
+  split
+  · exact h
+  · split
+    · exact h
+    · dsimp only
+      split
+      · rename_i b hb
+        exact z.ascendByte.2.descendToByte_exists_of_mem_mask (List.mem_filter.mp (List.mem_of_getLast? hb)).1
+      · exact h
+
+include closed in
+theorem toNextStep_exists (h : z.pathExists = true) :
+    z.toNextStep.2.pathExists = true := by
+  unfold toNextStep
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.atPath_exists_of_mem_subPaths (z.reset_exists closed h) (List.mem_of_find?_eq_some hp)
+  · exact z.reset_exists closed h
+
+include closed in
+theorem toNextVal_exists (h : z.pathExists = true) :
+    z.toNextVal.2.pathExists = true := by
+  unfold toNextVal
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.atPath_exists_of_mem_subPaths (z.reset_exists closed h) (List.mem_of_find?_eq_some hp)
+  · exact z.reset_exists closed h
+
+include closed in
+theorem toPrevStep_exists (h : z.pathExists = true) :
+    z.toPrevStep.2.pathExists = true := by
+  unfold toPrevStep
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.exists_of_last (z.reset_exists closed h) hp
+  · exact z.reset_exists closed h
+
+include closed in
+theorem toPrevVal_exists (h : z.pathExists = true) :
+    z.toPrevVal.2.pathExists = true := by
+  unfold toPrevVal
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.exists_of_last (z.reset_exists closed h) hp
+  · exact z.reset_exists closed h
+
+include closed in
+theorem descendLastPath_exists (h : z.pathExists = true) :
+    z.descendLastPath.2.pathExists = true := by
+  unfold descendLastPath
+  try dsimp only
+  split
+  · rename_i p hp
+    split
+    · exact h
+    · exact z.exists_of_last (z.reset_exists closed h) hp
+  · exact h
+
+include closed in
+theorem descendLastVal_exists (h : z.pathExists = true) :
+    z.descendLastVal.2.pathExists = true := by
+  unfold descendLastVal
+  try dsimp only
+  split
+  · rename_i p hp
+    exact z.exists_of_last (z.reset_exists closed h) hp
+  · exact h
+
+/-- A read zipper in a prefix-closed trie, with an existing focus. -/
+structure Grounded (V : Type) where
+  val : Zip V
+  property : val.pathExists = true
+  closed : val.trie.PrefixClosed
+
+namespace Grounded
+
+variable {V : Type} (z : Grounded V)
+
+/-- Open a grounded zipper only when the requested focus exists. -/
+def openAt (zip : Zip V) (hclosed : zip.trie.PrefixClosed) : Option (Grounded V) :=
+  if h : zip.pathExists = true then some ⟨zip, h, hclosed⟩ else none
+
+def tryDescendTo (p : Path) : Bool × Grounded V :=
+  let next := z.val.descendTo p
+  if h : next.pathExists = true then (true, ⟨next, h, z.closed⟩) else (false, z)
+
+def descendToExistingByte (b : UInt8) : Bool × Grounded V :=
+  z.tryDescendTo [b]
+
+def reset : Grounded V :=
+  ⟨z.val.reset, z.val.reset_exists z.closed z.property, z.closed⟩
+
+def forkReadZipper : Grounded V :=
+  ⟨{ z.val with root := z.val.focus, path := [] }, by
+    simpa [Zip.pathExists, Zip.focus] using z.property, z.closed⟩
+
+def descendToByteUnchecked (b : UInt8) (hb : b ∈ z.val.childMask) : Grounded V :=
+  ⟨z.val.descendToByte b, z.val.descendToByte_exists_of_mem_mask hb, z.closed⟩
+
+def descendIndexedByte (idx : Nat) : Option UInt8 × Grounded V :=
+  match h : z.val.childMask.indexedBit idx with
+  | some b => (some b, z.descendToByteUnchecked b (List.mem_of_getElem? h))
+  | none => (none, z)
+
+def descendFirstByte : Option UInt8 × Grounded V :=
+  z.descendIndexedByte 0
+
+def descendLastByte : Option UInt8 × Grounded V :=
+  if z.val.childCount == 0 then (none, z) else z.descendIndexedByte (z.val.childCount - 1)
+
+private def keep (result : α × Zip V) (h : result.2.pathExists = true) (ht : result.2.trie = z.val.trie) : α × Grounded V :=
+  (result.1, ⟨result.2, h, by rw [ht]; exact z.closed⟩)
+
+def descendToExisting (p : Path) : Nat × Grounded V :=
+  z.keep (z.val.descendToExisting p) (z.val.descendToExisting_exists p z.property)
+    (by unfold Zip.descendToExisting
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendToVal (p : Path) : Nat × Grounded V :=
+  z.keep (z.val.descendToVal p) (z.val.descendToVal_exists z.closed p z.property)
+    (by unfold Zip.descendToVal
+        try dsimp only
+        repeat' first | rfl | split)
+
+def moveToExistingPath (p : Path) : Nat × Grounded V :=
+  z.keep (z.val.moveToExistingPath p) (z.val.moveToExistingPath_exists z.closed p z.property)
+    (by unfold Zip.moveToExistingPath Zip.descendToExisting Zip.reset
+        try dsimp only
+        repeat' first | rfl | split)
+
+def ascend (steps : Nat) : Nat × Grounded V :=
+  z.keep (z.val.ascend steps) (z.val.ascend_exists z.closed steps z.property)
+    (by unfold Zip.ascend
+        try dsimp only
+        repeat' first | rfl | split)
+
+def ascendUntil : Nat × Grounded V :=
+  z.keep (z.val.ascendUntil) (z.val.ascendUntil_exists z.closed z.property)
+    (by unfold Zip.ascendUntil Zip.atPath
+        try dsimp only
+        repeat' first | rfl | split)
+
+def ascendUntilBranch : Nat × Grounded V :=
+  z.keep (z.val.ascendUntilBranch) (z.val.ascendUntilBranch_exists z.closed z.property)
+    (by unfold Zip.ascendUntilBranch Zip.atPath
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendUntil : Bool × Grounded V :=
+  z.keep (z.val.descendUntil) (z.val.descendUntil_exists z.closed z.property)
+    (by unfold Zip.descendUntil Zip.atPath
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendUntilMaxBytes (n : Nat) : Bool × Grounded V :=
+  z.keep (z.val.descendUntilMaxBytes n) (z.val.descendUntilMaxBytes_exists z.closed n z.property)
+    (by unfold Zip.descendUntilMaxBytes Zip.descendUntil Zip.atPath
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toNextSiblingByte : Option UInt8 × Grounded V :=
+  z.keep (z.val.toNextSiblingByte) (z.val.toNextSiblingByte_exists z.property)
+    (by unfold Zip.toNextSiblingByte Zip.ascendByte Zip.ascend Zip.descendToByte Zip.descendTo
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toPrevSiblingByte : Option UInt8 × Grounded V :=
+  z.keep (z.val.toPrevSiblingByte) (z.val.toPrevSiblingByte_exists z.property)
+    (by unfold Zip.toPrevSiblingByte Zip.ascendByte Zip.ascend Zip.descendToByte Zip.descendTo
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toNextStep : Bool × Grounded V :=
+  z.keep (z.val.toNextStep) (z.val.toNextStep_exists z.closed z.property)
+    (by unfold Zip.toNextStep Zip.reset
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toPrevStep : Bool × Grounded V :=
+  z.keep (z.val.toPrevStep) (z.val.toPrevStep_exists z.closed z.property)
+    (by unfold Zip.toPrevStep Zip.reset
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toNextVal : Bool × Grounded V :=
+  z.keep (z.val.toNextVal) (z.val.toNextVal_exists z.closed z.property)
+    (by unfold Zip.toNextVal Zip.reset
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toPrevVal : Bool × Grounded V :=
+  z.keep (z.val.toPrevVal) (z.val.toPrevVal_exists z.closed z.property)
+    (by unfold Zip.toPrevVal Zip.reset
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendLastPath : Bool × Grounded V :=
+  z.keep (z.val.descendLastPath) (z.val.descendLastPath_exists z.closed z.property)
+    (by unfold Zip.descendLastPath
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendLastVal : Bool × Grounded V :=
+  z.keep (z.val.descendLastVal) (z.val.descendLastVal_exists z.closed z.property)
+    (by unfold Zip.descendLastVal
+        try dsimp only
+        repeat' first | rfl | split)
+
+def descendFirstKPath (k : Nat) : Bool × Grounded V :=
+  z.keep (z.val.descendFirstKPath k) (z.val.descendFirstKPath_exists z.closed k z.property)
+    (by unfold Zip.descendFirstKPath Zip.kPathFrom
+        try dsimp only
+        repeat' first | rfl | split)
+
+def toNextKPath (k : Nat) : Bool × Grounded V :=
+  z.keep (z.val.toNextKPath k) (z.val.toNextKPath_exists z.closed k z.property)
+    (by unfold Zip.toNextKPath Zip.kPathFrom
+        try dsimp only
+        repeat' first | rfl | split)
+
+def ascendByte : Bool × Grounded V :=
+  let (n, next) := z.ascend 1
+  (n == 1, next)
+
+def descendUntilObserved : Bool × Path × Grounded V :=
+  let (moved, next) := z.descendUntil
+  (moved, next.val.path.drop z.val.path.length, next)
+
+def toNextGetVal : Option V × Grounded V :=
+  let (moved, next) := z.toNextVal
+  (if moved then next.val.val else none, next)
+
+def kWalk (k : Nat) : List Path × Grounded V :=
+  let (ok, first) := z.descendFirstKPath k
+  if !ok then ([], first) else go 31 first [first.val.path]
+where
+  go : Nat → Grounded V → List Path → List Path × Grounded V
+    | 0, current, acc => (acc.reverse, current)
+    | n + 1, current, acc =>
+        let (moved, next) := current.toNextKPath k
+        if moved then go n next (next.val.path :: acc) else (acc.reverse, next)
+
+end Grounded
 end Zip
 end PathMapModel

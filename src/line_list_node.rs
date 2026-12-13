@@ -2475,6 +2475,27 @@ impl<V: Clone + Send + Sync, A: Allocator> TrieNode<V, A> for LineListNode<V, A>
         (None, None)
     }
 
+    fn only_child_from_key(&self, key: &[u8]) -> (Option<&[u8]>, Option<TaggedNodeRef<'_, V, A>>) {
+        let (key0, key1) = self.get_both_keys();
+        if key.is_empty() {
+            if key0.is_empty() || (!key1.is_empty() && key0[0] != key1[0]) {
+                return (None, None);
+            }
+            return self.first_child_from_key(key);
+        }
+        // Overlapping slots share at most one byte, and one of them
+        // ends there. At a nonempty prefix only one can extend the key.
+        if key0.len() > key.len() && starts_with(key0, key) {
+            let node = self.is_child_ptr::<0>().then(|| unsafe { self.child_in_slot::<0>().as_tagged() });
+            return (Some(remaining_key(key0, key.len())), node);
+        }
+        if key1.len() > key.len() && starts_with(key1, key) {
+            let node = self.is_child_ptr::<1>().then(|| unsafe { self.child_in_slot::<1>().as_tagged() });
+            return (Some(remaining_key(key1, key.len())), node);
+        }
+        (None, None)
+    }
+
     fn count_branches(&self, key: &[u8]) -> usize {
         let key_len = key.len();
         let (key0, key1) = self.get_both_keys();
@@ -4063,7 +4084,7 @@ mod tests {
         let mut by_index = map.read_zipper();
         assert!(by_index.descend_indexed_byte(0).is_some());
         let mut by_path = map.read_zipper();
-        by_path.descend_to(b"a");
+        by_path.try_descend_to(b"a");
 
         assert_eq!(by_index.path(), by_path.path());
         assert_eq!(by_index.val(), Some(&9));

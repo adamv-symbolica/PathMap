@@ -55,7 +55,7 @@ fn unary_frame<Z: Zipper>(src: &Z, stop_at_value: bool) -> UnaryFrame {
 
 // Postorder, with a preorder cut for basis. Both zippers return to their
 // entry focus, including when that focus is absent or is below the zipper root.
-fn walk_unary<Z: ZipperMoving, Out: ZipperMoving>(
+fn walk_unary<Z: ZipperMoving, Out: ZipperFloating>(
     src: &mut Z,
     out: &mut Out,
     stop_at_value: bool,
@@ -64,7 +64,8 @@ fn walk_unary<Z: ZipperMoving, Out: ZipperMoving>(
     let mut stack = vec![unary_frame(src, stop_at_value)];
     loop {
         if let Some(byte) = pop_byte(&mut stack.last_mut().unwrap().remaining) {
-            src.descend_to_byte(byte);
+            // SAFETY: The frame holds the remaining children of this focus.
+            unsafe { src.descend_to_byte_unchecked(byte) };
             out.descend_to_byte(byte);
             stack.push(unary_frame(src, stop_at_value));
         } else {
@@ -156,7 +157,8 @@ fn has_value<Z: ZipperMoving>(src: &mut Z) -> bool {
         stack.push(src.child_mask());
         loop {
             if let Some(byte) = pop_byte(stack.last_mut().unwrap()) {
-                src.descend_to_byte(byte);
+                // SAFETY: The stack entry holds the remaining children of this focus.
+                unsafe { src.descend_to_byte_unchecked(byte) };
                 break;
             }
             stack.pop();
@@ -210,8 +212,11 @@ where
     let mut stack = vec![RetainFrame::new(src, witnesses)];
     loop {
         if let Some(byte) = pop_byte(&mut stack.last_mut().unwrap().common) {
-            src.descend_to_byte(byte);
-            witnesses.descend_to_byte(byte);
+            // SAFETY: The frame's common mask is the intersection of both child masks.
+            unsafe {
+                src.descend_to_byte_unchecked(byte);
+                witnesses.descend_to_byte_unchecked(byte);
+            }
             out.descend_to_byte(byte);
             stack.push(RetainFrame::new(src, witnesses));
         } else {
@@ -220,7 +225,8 @@ where
                 let Some(byte) = pop_byte(&mut frame.fringe) else {
                     break;
                 };
-                witnesses.descend_to_byte(byte);
+                // SAFETY: The fringe mask is a subset of the witness child mask.
+                unsafe { witnesses.descend_to_byte_unchecked(byte) };
                 frame.witnessed = has_value(witnesses);
                 witnesses.ascend(1);
             }
@@ -323,18 +329,23 @@ where
             let in_left = frame.left.test_bit(byte);
             let in_right = frame.right.test_bit(byte);
             if in_left && in_right {
-                left.descend_to_byte(byte);
-                right.descend_to_byte(byte);
+                // SAFETY: Both child masks contain the byte.
+                unsafe {
+                    left.descend_to_byte_unchecked(byte);
+                    right.descend_to_byte_unchecked(byte);
+                }
                 out.descend_to_byte(byte);
                 stack.push(BinaryFrame::new(left, right, byte));
             } else if in_left {
-                left.descend_to_byte(byte);
+                // SAFETY: The left child mask contains the byte.
+                unsafe { left.descend_to_byte_unchecked(byte) };
                 if has_value(left) {
                     frame.live_left.set_bit(byte);
                 }
                 left.ascend(1);
             } else {
-                right.descend_to_byte(byte);
+                // SAFETY: Every byte in the union is in at least one child mask.
+                unsafe { right.descend_to_byte_unchecked(byte) };
                 if has_value(right) {
                     frame.live_right.set_bit(byte);
                 }

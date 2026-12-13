@@ -141,9 +141,9 @@ fn focus_relative_replacement_and_restoration() {
     let mut out = PathMap::single("keep", ());
     out.set_val_at("dest/stale", ());
     let mut l = a.read_zipper();
-    l.descend_to("left/");
+    l.try_descend_to("left/");
     let mut r = b.read_zipper();
-    r.descend_to("right/");
+    r.try_descend_to("right/");
     {
         let mut o = out.write_zipper();
         o.descend_to("dest/");
@@ -165,6 +165,7 @@ fn focus_relative_replacement_and_restoration() {
         keys(&result),
         [b"dest/aa".to_vec(), b"dest/ab".to_vec(), b"keep".to_vec()].into()
     );
+    let mut l = pathmap::zipper::Floating::new(l);
     l.descend_to("absent");
     {
         let mut o = result.write_zipper_at_path(b"dest/");
@@ -263,10 +264,6 @@ impl ZipperMoving for Counted {
     fn val_count(&self) -> usize {
         panic!("subtree recount would break the bound")
     }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
-        self.moves += k.as_ref().len();
-        self.path.extend_from_slice(k.as_ref());
-    }
     fn ascend(&mut self, steps: usize) -> usize {
         let n = steps.min(self.path.len());
         self.moves += n;
@@ -278,6 +275,22 @@ impl ZipperMoving for Counted {
     }
     fn ascend_until_branch(&mut self) -> usize {
         self.ascend(1)
+    }
+    fn descend_to_existing_byte(&mut self, k: u8) -> bool { {
+            self.descend_to_byte(k);
+            if self.path_exists() {
+                true
+            } else {
+                self.ascend_byte();
+                false
+            }
+        } }
+}
+
+impl ZipperFloating for Counted {
+    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
+        self.moves += k.as_ref().len();
+        self.path.extend_from_slice(k.as_ref());
     }
 }
 
@@ -351,8 +364,8 @@ fn retain_focus_payloads_and_bare_witnesses() {
     out.set_val_at("dest/stale", 10);
     let mut left = a.read_zipper();
     let mut right = b.read_zipper();
-    left.descend_to("left/");
-    right.descend_to("right/");
+    left.try_descend_to("left/");
+    right.try_descend_to("right/");
     {
         let mut dest = out.write_zipper();
         dest.descend_to("dest/");
@@ -370,7 +383,7 @@ fn retain_focus_payloads_and_bare_witnesses() {
             (b"keep".to_vec(), 9)
         ]
     );
-    right.descend_to("b");
+    right.try_descend_to("b");
     zipper_retain(
         &mut left,
         &mut right,

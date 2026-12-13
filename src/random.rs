@@ -96,6 +96,7 @@ impl <T : TrieValue> Distribution<(Vec<u8>, T)> for FairTrieValue<T> {
 ///
 /// Sampling returns a tuple containing the full path and the value.  At each split, the `policy`
 /// is consulted to choose the distribution over the next downstream bytes.
+/// The policy must return a byte from the focus's child mask.
 #[derive(Clone)]
 pub struct DescendFirstTrieValue<T: TrieValue, ByteD: Distribution<u8> + Clone, P: Fn(&ReadZipperUntracked<T>) -> ByteD> { 
     /// The source `PathMap` to sample from.
@@ -108,7 +109,7 @@ impl <T : TrieValue, ByteD : Distribution<u8> + Clone, P : Fn(&ReadZipperUntrack
     let mut rz = self.source.read_zipper();
     while !rz.is_val() {
       let b = (self.policy)(&rz).sample(rng);
-      rz.descend_to_byte(b);
+      assert!(rz.descend_to_existing_byte(b), "sampling policy chose a missing child");
     }
     (rz.path().to_vec(), rz.get_val().unwrap().clone())
   }
@@ -162,7 +163,7 @@ impl <T : TrieValue + 'static> Distribution<(Vec<u8>, Option<T>)> for FairTriePa
 ///
 /// Unlike [`DescendFirstTrieValue`], this distribution allows for more complex termination logic.
 /// At each step, the `policy` can decide to:
-/// 1. Return a success value `Ok(byte)`, causing the traversal to descend to that byte.
+/// 1. Return `Ok(byte)` for a byte in the focus's child mask and descend to it.
 /// 2. Return a failure/terminal value `Err(S)`, causing the traversal to stop and return the current path and the value `S`.
 ///
 /// This allows for constructing random walks that depend on the local structure of the trie.
@@ -180,7 +181,7 @@ impl <T : TrieValue, S, SByteD : Distribution<Result<u8, S>> + Clone, P : Fn(&Re
     let mut rz = self.source.read_zipper();
     loop {
       match (self.policy)(&rz).sample(rng) {
-        Ok(b) => { rz.descend_to_byte(b); }
+        Ok(b) => { assert!(rz.descend_to_existing_byte(b), "sampling policy chose a missing child"); }
         Err(s) => { return (rz.path().to_vec(), s) }
       }
     }
@@ -210,6 +211,7 @@ pub fn unbiased_descend_last_policy<T : TrieValue>(rz: &ReadZipperUntracked<T>) 
 
 #[cfg(test)]
 mod tests {
+  use crate::zipper::ZipperFloating;
   use std::hint::black_box;
   use rand::rngs::StdRng;
   use rand::SeedableRng;
@@ -410,7 +412,7 @@ mod tests {
         dx: FairTriePath { source: btm.clone() },
         dy: lengths,
         f: |(path, v), l| if v.is_none() && path.len() == l.round() as usize { Some(path) } else { None }, pd: PhantomData::default() },
-      pf: |mp| mp.map(|p| btm.read_zipper_at_path(p).try_make_map().unwrap()), pd: PhantomData::default()};
+      pf: |mp| mp.map(|p| btm.read_zipper_at_path(p).unwrap().try_make_map().unwrap()), pd: PhantomData::default()};
 
     // println!("{:?}", submap.iter().map(|(p, v)| (String::from_utf8(p).unwrap(), v)).collect::<Vec<_>>())
     assert_eq!(submaps.clone().sample_iter(rng.clone()).map(|x: PathMap<usize>| x.iter().map(|(p, v)| (String::from_utf8(p).unwrap(), *v)).collect::<Vec<_>>()).take(4).collect::<Vec<_>>(), vec![
@@ -499,7 +501,7 @@ mod tests {
 
     trie_gen.sample_iter(rng.clone()).take(N_TRIES).for_each(|trie| {
       // println!("let mut btm = PathMap::from_iter({:?}.iter().map(|(p, v)| (p.as_bytes(), v)));", trie.iter().map(|(p, v)| (String::from_utf8(p).unwrap(), v)).collect::<Vec<_>>());
-      let mut rz = trie.read_zipper();
+      let mut rz = crate::zipper::Floating::new(trie.read_zipper());
       path_gen.clone().sample_iter(rng.clone()).take(N_DESCENDS).for_each(|path| {
         rz.descend_to(&path[..]);
         assert_eq!(rz.get_val(), trie.val_at(&path[..]));

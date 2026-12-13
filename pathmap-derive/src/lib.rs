@@ -14,6 +14,7 @@ enum PolyZipperTrait {
     ZipperReadOnlyConditionalIteration,
     ZipperReadOnlyIteration,
     ZipperMoving,
+    ZipperFloating,
     ZipperIteration,
     ZipperConcrete,
     ZipperPath,
@@ -34,6 +35,7 @@ impl PolyZipperTrait {
             "ZipperReadOnlyConditionalIteration" => Some(Self::ZipperReadOnlyConditionalIteration),
             "ZipperReadOnlyIteration" => Some(Self::ZipperReadOnlyIteration),
             "ZipperMoving" => Some(Self::ZipperMoving),
+            "ZipperFloating" => Some(Self::ZipperFloating),
             "ZipperIteration" => Some(Self::ZipperIteration),
             "ZipperConcrete" => Some(Self::ZipperConcrete),
             "ZipperPath" => Some(Self::ZipperPath),
@@ -118,6 +120,9 @@ fn add_trait_dependencies(traits: &mut BTreeSet<PolyZipperTrait>) {
                 changed = true;
             }
         }
+        if traits.contains(&ZipperFloating) && traits.insert(ZipperMoving) {
+            changed = true;
+        }
         if traits.contains(&ZipperMoving) {
             if traits.insert(Zipper) {
                 changed = true;
@@ -181,10 +186,14 @@ fn parse_explicit_traits(attrs: &[Attribute]) -> Result<Option<BTreeSet<PolyZipp
 }
 
 // See the docs for `PolyZipper` in `pathmap::zipper::PolyZipper`
-#[proc_macro_derive(PolyZipper)]
+#[proc_macro_derive(PolyZipper, attributes(poly_zipper_floating))]
 pub fn derive_poly_zipper(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    derive_poly_zipper_with_traits(input, all_poly_zipper_traits(), true)
+    let mut traits = all_poly_zipper_traits();
+    if input.attrs.iter().any(|attr| attr.path().is_ident("poly_zipper_floating")) {
+        traits.insert(PolyZipperTrait::ZipperFloating);
+    }
+    derive_poly_zipper_with_traits(input, traits, true)
 }
 
 // See the docs for `PolyZipperExplicit` in `pathmap::zipper::PolyZipperExplicit`
@@ -495,6 +504,19 @@ fn derive_poly_zipper_with_traits(
         } else {
             quote! {}
         };
+        let floating_sibling_methods = traits.contains(&PolyZipperTrait::ZipperFloating).then(|| quote! {
+            fn to_next_sibling_byte(&mut self) -> Option<u8> {
+                match self {
+                    #(#variant_arms => inner.to_next_sibling_byte(),)*
+                }
+            }
+
+            fn to_prev_sibling_byte(&mut self) -> Option<u8> {
+                match self {
+                    #(#variant_arms => inner.to_prev_sibling_byte(),)*
+                }
+            }
+        });
         Some(quote! {
             impl #impl_generics pathmap::zipper::ZipperMoving for #enum_name #ty_generics
             #zipper_moving_where
@@ -525,22 +547,22 @@ fn derive_poly_zipper_with_traits(
                     }
                 }
 
-                fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
+                fn try_descend_to<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
                     match self {
-                        #(#variant_arms => inner.descend_to(k),)*
+                        #(#variant_arms => inner.try_descend_to(k),)*
                     }
                 }
 
-                fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
+                fn descend_to_existing<K: AsRef<[u8]>>(&mut self, k: K) -> usize {
                     match self {
-                        #(#variant_arms => inner.descend_to_check(k),)*
+                        #(#variant_arms => inner.descend_to_existing(k),)*
                     }
                 }
 
                 #[inline]
-                fn descend_to_byte(&mut self, k: u8) {
+                unsafe fn descend_to_byte_unchecked(&mut self, k: u8) {
                     match self {
-                        #(#variant_arms => inner.descend_to_byte(k),)*
+                        #(#variant_arms => unsafe { inner.descend_to_byte_unchecked(k) },)*
                     }
                 }
 
@@ -566,6 +588,47 @@ fn derive_poly_zipper_with_traits(
                 fn ascend_until_branch(&mut self) -> usize {
                     match self {
                         #(#variant_arms => inner.ascend_until_branch(),)*
+                    }
+                }
+
+                #floating_sibling_methods
+            }
+        })
+    } else {
+        None
+    };
+
+    let zipper_floating_impl = if traits.contains(&PolyZipperTrait::ZipperFloating) {
+        let variant_arms = &variant_arms;
+        let zipper_floating_where = if include_where_clause {
+            quote! {
+                where
+                    #(#inner_types: pathmap::zipper::ZipperFloating,)*
+                    #where_clause
+            }
+        } else {
+            quote! {}
+        };
+        Some(quote! {
+            impl #impl_generics pathmap::zipper::ZipperFloating for #enum_name #ty_generics
+            #zipper_floating_where
+            {
+                fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
+                    match self {
+                        #(#variant_arms => inner.descend_to(k),)*
+                    }
+                }
+
+                fn descend_to_check<K: AsRef<[u8]>>(&mut self, k: K) -> bool {
+                    match self {
+                        #(#variant_arms => inner.descend_to_check(k),)*
+                    }
+                }
+
+                #[inline]
+                fn descend_to_byte(&mut self, k: u8) {
+                    match self {
+                        #(#variant_arms => inner.descend_to_byte(k),)*
                     }
                 }
             }
@@ -908,6 +971,7 @@ fn derive_poly_zipper_with_traits(
         #zipper_read_only_conditional_values_impl
         // #zipper_forking_impl
         #zipper_moving_impl
+        #zipper_floating_impl
         #zipper_concrete_impl
         #zipper_path_impl
         #zipper_absolute_path_impl

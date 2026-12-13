@@ -586,8 +586,11 @@ where
                         // equal → descend
                         out.descend_to_byte(lhs_byte);
 
-                        lhs.descend_to_byte(lhs_byte);
-                        rhs.descend_to_byte(lhs_byte);
+                        // SAFETY: The byte matches the next child from each operand's mask.
+                        unsafe {
+                            lhs.descend_to_byte_unchecked(lhs_byte);
+                            rhs.descend_to_byte_unchecked(lhs_byte);
+                        }
 
                         // optimization - if both zippers share the node after descend, we can skip
                         // further descend and continue merging
@@ -701,8 +704,8 @@ where
         Out: ZipperWriting<V, A>,
     {
         out.descend_to_byte(b);
-        lhs.descend_to_byte(b);
-        rhs.descend_to_byte(b);
+        assert!(lhs.descend_to_existing_byte(b));
+        assert!(rhs.descend_to_existing_byte(b));
 
         zipper_merge::<P, V, ZL, ZR, Out, A>(lhs, rhs, out);
 
@@ -887,9 +890,12 @@ where
 
                         out.descend_to_byte(min);
 
-                        lhs.descend_to_byte(min);
-                        mid.descend_to_byte(min);
-                        rhs.descend_to_byte(min);
+                        // SAFETY: The byte matches the next child from each operand's mask.
+                        unsafe {
+                            lhs.descend_to_byte_unchecked(min);
+                            mid.descend_to_byte_unchecked(min);
+                            rhs.descend_to_byte_unchecked(min);
+                        }
 
                         //structural sharing check
                         if all_share(lhs, mid, rhs) {
@@ -1117,10 +1123,13 @@ fn zipper_merge4<P, V, Z0, Z1, Z2, Z3, Out, A>(
                     );
                     out.descend_to_byte(min);
 
-                    z0.descend_to_byte(min);
-                    z1.descend_to_byte(min);
-                    z2.descend_to_byte(min);
-                    z3.descend_to_byte(min);
+                    // SAFETY: The byte matches the next child from each operand's mask.
+                    unsafe {
+                        z0.descend_to_byte_unchecked(min);
+                        z1.descend_to_byte_unchecked(min);
+                        z2.descend_to_byte_unchecked(min);
+                        z3.descend_to_byte_unchecked(min);
+                    }
 
                     // check structural sharing
                     if all_share(z0, z1, z2, z3) {
@@ -1228,16 +1237,16 @@ fn zipper_merge4<P, V, Z0, Z1, Z2, Z3, Out, A>(
                         out.descend_to_byte(min);
 
                         if frontier & 0b0001 != 0 {
-                            z0.descend_to_byte(min);
+                            assert!(z0.descend_to_existing_byte(min));
                         }
                         if frontier & 0b0010 != 0 {
-                            z1.descend_to_byte(min);
+                            assert!(z1.descend_to_existing_byte(min));
                         }
                         if frontier & 0b0100 != 0 {
-                            z2.descend_to_byte(min);
+                            assert!(z2.descend_to_existing_byte(min));
                         }
                         if frontier & 0b1000 != 0 {
-                            z3.descend_to_byte(min);
+                            assert!(z3.descend_to_existing_byte(min));
                         }
 
                         // recurse on subset (still using 4-way function, but inactive ones won't match)
@@ -1785,7 +1794,7 @@ where
 
                         // descend and refresh masks and indices
                         for_each_bit(active, |i| {
-                            zs[i].descend_to_byte(a);
+                            assert!(zs[i].descend_to_existing_byte(a));
                         });
 
                         // check structural sharing first
@@ -1837,8 +1846,8 @@ where
                             out.descend_to_byte(a);
                             match cnt {
                                 2 => with_k::<2, _, _>(zs, frontier, |[lhs, rhs]| {
-                                    lhs.descend_to_byte(a);
-                                    rhs.descend_to_byte(a);
+                                    assert!(lhs.descend_to_existing_byte(a));
+                                    assert!(rhs.descend_to_existing_byte(a));
 
                                     zipper_merge::<P, _, _, _, _, _>(lhs, rhs, out);
 
@@ -1846,9 +1855,9 @@ where
                                     lhs.ascend_byte();
                                 }),
                                 3 => with_k::<3, _, _>(zs, frontier, |[lhs, mid, rhs]| {
-                                    lhs.descend_to_byte(a);
-                                    mid.descend_to_byte(a);
-                                    rhs.descend_to_byte(a);
+                                    assert!(lhs.descend_to_existing_byte(a));
+                                    assert!(mid.descend_to_existing_byte(a));
+                                    assert!(rhs.descend_to_existing_byte(a));
 
                                     zipper_merge3::<P, _, _, _, _, _, _>(lhs, mid, rhs, out);
 
@@ -1857,10 +1866,10 @@ where
                                     lhs.ascend_byte();
                                 }),
                                 4 => with_k::<4, _, _>(zs, frontier, |[z0, z1, z2, z3]| {
-                                    z0.descend_to_byte(a);
-                                    z1.descend_to_byte(a);
-                                    z2.descend_to_byte(a);
-                                    z3.descend_to_byte(a);
+                                    assert!(z0.descend_to_existing_byte(a));
+                                    assert!(z1.descend_to_existing_byte(a));
+                                    assert!(z2.descend_to_existing_byte(a));
+                                    assert!(z3.descend_to_existing_byte(a));
 
                                     zipper_merge4::<P, _, _, _, _, _, _, _>(z0, z1, z2, z3, out);
 
@@ -1871,7 +1880,7 @@ where
                                 }),
                                 _ => {
                                     // descend all active in the frontier
-                                    for_each_bit(frontier, |i| zs[i].descend_to_byte(a));
+                                    for_each_bit(frontier, |i| assert!(zs[i].descend_to_existing_byte(a)));
 
                                     // recursive call with SAME array, smaller mask
                                     zipper_merge_n_mono::<P, V, Z, Out, A, N>(zs, frontier, out);
@@ -2428,7 +2437,7 @@ pub fn zipper_merge_dnf<V, Z, Out, A, const N: usize, const M: usize>(
                     std::hint::assert_unchecked(participating >> N == 0);
                 }
                 for_each_bit(participating, |i| {
-                    zs[i].descend_to_byte(byte);
+                    assert!(zs[i].descend_to_existing_byte(byte));
                 });
 
                 // -------------------------------------------------
@@ -5240,12 +5249,12 @@ mod tests {
         let mut r5 = map.read_zipper();
         let mut r6 = map.read_zipper();
 
-        r1.descend_to_byte(0b000001);
-        r2.descend_to_byte(0b000010);
-        r3.descend_to_byte(0b000100);
-        r4.descend_to_byte(0b001000);
-        r5.descend_to_byte(0b010000);
-        r6.descend_to_byte(0b100000);
+        r1.descend_to_existing_byte(0b000001);
+        r2.descend_to_existing_byte(0b000010);
+        r3.descend_to_existing_byte(0b000100);
+        r4.descend_to_existing_byte(0b001000);
+        r5.descend_to_existing_byte(0b010000);
+        r6.descend_to_existing_byte(0b100000);
 
         // this one simulates X \/ X, where X is shared
         let mut result0 = PathMap::new();

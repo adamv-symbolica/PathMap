@@ -207,7 +207,7 @@ fn run_graft_bench(bencher: Bencher, src_template: PathMap<u32>, dst_template: P
         .with_inputs(|| (src_template.clone(), dst_template.clone()))
         .bench_local_values(|(src, mut dst)| {
             let mut wz = dst.write_zipper_at_path(b"");
-            let rz = src.read_zipper_at_path(b"");
+            let rz = src.read_zipper_at_path(b"").unwrap();
             wz.graft_masked_branches(&rz, child_mask, remove_unset);
             drop(wz);
             dst

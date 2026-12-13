@@ -33,7 +33,7 @@ use pathmap::experimental::zipper_algebra::{
 };
 use pathmap::zipper::{
     OverlayZipper, PrefixZipper, ReadZipperUntracked, SubtractZipper, Zipper,
-    ZipperInfallibleSubtries, ZipperMoving, ZipperPath, ZipperValues, ZipperWriting,
+    ZipperInfallibleSubtries, ZipperFloating, ZipperMoving, ZipperPath, ZipperValues, ZipperWriting,
 };
 
 use super::expr::{Expr, Kind, Op, Un};
@@ -521,11 +521,10 @@ fn wrap<V: FuzzValue>(k: usize, p: &[u8], s: &PathMap<V>) -> PathMap<V> {
 /// `Unwrap s p`: the subtrie at `p`, its value included.
 fn unwrap<V: FuzzValue>(k: usize, s: &PathMap<V>, p: &[u8]) -> PathMap<V> {
     match k % UNWRAP_STRATEGIES.len() {
-        0 => s.read_zipper_at_path(p).make_map(),
+        0 => s.read_zipper_at_path(p).map_or_else(PathMap::new, |z| z.make_map()),
         1 => {
             let mut rz = s.read_zipper();
-            rz.descend_to(p);
-            rz.make_map()
+            if rz.try_descend_to(p) { rz.make_map() } else { PathMap::new() }
         }
         _ => {
             let mut src = s.clone();
@@ -548,7 +547,7 @@ fn heads<V: FuzzValue>(k: usize, s: &PathMap<V>) -> Vec<u8> {
         let rz = s.read_zipper();
         rz.child_mask()
             .iter()
-            .filter(|b| s.read_zipper_at_path([*b]).val_count() > 0)
+            .filter(|b| s.read_zipper_at_path([*b]).is_some_and(|z| z.val_count() > 0))
             .collect()
     } else {
         let mut hs: Vec<u8> = s.iter().filter_map(|(p, _)| p.first().copied()).collect();
@@ -588,7 +587,7 @@ fn unary<V: FuzzValue>(u: Un, k: usize, s: &PathMap<V>) -> PathMap<V> {
         }
         Un::TailsUnion => {
             let hs = heads(k, s);
-            let tail = |b: u8| s.read_zipper_at_path([b]).make_map();
+            let tail = |b: u8| s.read_zipper_at_path([b]).expect("head exists").make_map();
             if k % TAILS_UNION_STRATEGIES.len() == 0 {
                 hs.into_iter().fold(PathMap::new(), |acc, b| acc.join(&tail(b)))
             } else {
@@ -606,7 +605,7 @@ fn unary<V: FuzzValue>(u: Un, k: usize, s: &PathMap<V>) -> PathMap<V> {
         }
         Un::TailsInter => {
             let mut hs = heads(k, s).into_iter();
-            let tail = |b: u8| s.read_zipper_at_path([b]).make_map();
+            let tail = |b: u8| s.read_zipper_at_path([b]).expect("head exists").make_map();
             let Some(first) = hs.next() else { return PathMap::new() };
             if k % TAILS_INTER_STRATEGIES.len() == 0 {
                 hs.fold(tail(first), |acc, b| acc.meet(&tail(b)))

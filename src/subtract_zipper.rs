@@ -3,10 +3,11 @@ use std::{cell::Cell, num::NonZeroUsize};
 use smallvec::SmallVec;
 
 use crate::{
+    floating_zipper::ZipperFollower,
     ring::{self, AlgebraicResult, DistributiveLattice, DistributiveLatticeRef},
     utils::{BitMask, ByteMask},
     zipper::{
-        PathObserver, Zipper, ZipperAbsolutePath, ZipperIteration, ZipperMoving, ZipperPath,
+        PathObserver, Zipper, ZipperAbsolutePath, ZipperFloating, ZipperIteration, ZipperMoving, ZipperPath,
         ZipperValues,
     },
 };
@@ -67,20 +68,6 @@ impl SurvivalWitness {
     /// Advances the logical focus along the witness.
     ///
     /// Returns `None` if the requested descent leaves the witness path.
-    fn descend_to(mut self, path: &[u8]) -> Option<Self> {
-        let remaining = self.path.get(self.pos..)?;
-
-        if fast_slice_utils::starts_with(remaining, path) {
-            self.pos += path.len();
-            Some(self)
-        } else {
-            None
-        }
-    }
-
-    /// Advances the logical focus by one byte along the witness.
-    ///
-    /// Returns `None` if the requested descent leaves the witness path.
     fn descend_to_byte(mut self, byte: u8) -> Option<Self> {
         if self.next_byte() == Some(&byte) {
             self.pos += 1;
@@ -136,7 +123,7 @@ impl SurvivalWitness {
 #[derive(Clone)]
 pub struct SubtractZipper<V, A, B> {
     lhs: A,
-    rhs: B,
+    rhs: ZipperFollower<B>,
 
     // To maintain the invariant:
     // lhs.path()[lhs_root_depth..]
@@ -189,6 +176,10 @@ where
     B: ZipperMoving + ZipperValues<V>,
 {
     pub fn new(lhs: A, rhs: B) -> Self {
+        Self::from_aligned(lhs, ZipperFollower::new(rhs))
+    }
+
+    fn from_aligned(lhs: A, rhs: ZipperFollower<B>) -> Self {
         let lhs_root_depth = lhs.depth();
         let mut this = Self {
             lhs,
@@ -206,10 +197,13 @@ where
         this
     }
 
-    pub fn new_at_path(mut lhs: A, mut rhs: B, path: &[u8]) -> Self {
-        lhs.descend_to(path);
+    pub fn new_at_path(mut lhs: A, rhs: B, path: &[u8]) -> Option<Self> {
+        if !lhs.try_descend_to(path) {
+            return None;
+        }
+        let mut rhs = ZipperFollower::new(rhs);
         rhs.descend_to(path);
-        Self::new(lhs, rhs)
+        Some(Self::from_aligned(lhs, rhs))
     }
 
     /// Invalidates all shared-child probe facts for the current focus.
@@ -266,7 +260,8 @@ where
             .take()
             .and_then(|witness| witness.descend_to_byte(byte));
 
-        self.lhs.descend_to_byte(byte);
+        // SAFETY: Raw descent is only used for a byte in the left source's child mask.
+        unsafe { self.lhs.descend_to_byte_unchecked(byte) };
         self.rhs.descend_to_byte(byte);
     }
 
@@ -367,7 +362,8 @@ where
     fn subtree_survives_uncached<P: PathObserver>(&mut self, at: u8, witness: &mut P) -> bool {
         // This is a temporary probe, not a logical focus change, so bypass the
         // raw movement helpers in order to preserve the current-focus probe cache.
-        self.lhs.descend_to_byte(at);
+        // SAFETY: The subtree probe is for a child shared by both sources.
+        unsafe { self.lhs.descend_to_byte_unchecked(at) };
         self.rhs.descend_to_byte(at);
 
         let survives = subtree_has_difference::<V, _, _, _>(&mut self.lhs, &mut self.rhs, witness);
@@ -788,8 +784,8 @@ where
                     branch_points.push((depth, following_byte));
                 }
 
-                lhs.descend_to_byte(byte);
-                rhs.descend_to_byte(byte);
+                assert!(lhs.descend_to_existing_byte(byte));
+                assert!(rhs.descend_to_existing_byte(byte));
                 witness.descend_to_byte(byte);
 
                 depth += 1;
@@ -831,8 +827,8 @@ where
                     branch_points.pop();
                 }
 
-                lhs.descend_to_byte(cur_byte);
-                rhs.descend_to_byte(cur_byte);
+                assert!(lhs.descend_to_existing_byte(cur_byte));
+                assert!(rhs.descend_to_existing_byte(cur_byte));
                 witness.descend_to_byte(cur_byte);
                 depth += 1;
             }
@@ -870,7 +866,7 @@ where
 
         let lhs_only = (lhs_mask ^ rhs_mask) & lhs_mask;
         for lhs_byte in lhs_only.iter() {
-            lhs.descend_to_byte(lhs_byte);
+            assert!(lhs.descend_to_existing_byte(lhs_byte));
             count += lhs.val_count();
             lhs.ascend_byte();
         }
@@ -880,8 +876,8 @@ where
         loop {
             match next_common_byte {
                 Some(byte) => {
-                    lhs.descend_to_byte(byte);
-                    rhs.descend_to_byte(byte);
+                    assert!(lhs.descend_to_existing_byte(byte));
+                    assert!(rhs.descend_to_existing_byte(byte));
 
                     lhs_mask = lhs.child_mask();
                     rhs_mask = rhs.child_mask();
@@ -914,12 +910,12 @@ where
 
 impl<V, A, B> Zipper for SubtractZipper<V, A, B>
 where
-    A: Zipper,
+    A: ZipperMoving,
     B: Zipper,
 {
     #[inline]
     fn path_exists(&self) -> bool {
-        self.is_val() || !self.child_mask.is_empty_mask()
+        self.lhs.depth() == self.lhs_root_depth || self.is_val() || !self.child_mask.is_empty_mask()
     }
 
     #[inline]
@@ -988,10 +984,8 @@ where
             return count;
         }
 
-        let count = if !self.path_exists() {
-            0
-        } else if self.child_mask.is_empty_mask() {
-            1
+        let count = if self.child_mask.is_empty_mask() {
+            usize::from(self.is_val())
         } else if !self.rhs.path_exists() {
             self.lhs.val_count()
         } else {
@@ -1004,21 +998,6 @@ where
         count
     }
 
-    fn descend_to<K: AsRef<[u8]>>(&mut self, path: K) {
-        let path = path.as_ref();
-        if path.is_empty() {
-            return;
-        }
-
-        self.survival_witness = self
-            .survival_witness
-            .take()
-            .and_then(|witness| witness.descend_to(path));
-        self.lhs.descend_to(path);
-        self.rhs.descend_to(path);
-
-        self.refresh();
-    }
 
     fn ascend(&mut self, steps: usize) -> usize {
         let actual_steps = steps.min(self.depth());
@@ -1121,7 +1100,7 @@ where
 
                 self.invalidate_child_probes();
 
-                self.lhs.descend_to(prefix);
+                assert!(self.lhs.try_descend_to(prefix), "subtraction witness must exist");
                 self.rhs.descend_to(prefix);
 
                 i = matched;
@@ -1386,44 +1365,6 @@ where
     fn path(&self) -> &[u8] {
         &self.lhs.path()[self.lhs_root_depth..]
     }
-
-    fn move_to_path<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
-        let path = path.as_ref();
-
-        let current = self.path();
-        let overlap = fast_slice_utils::find_prefix_overlap(path, current);
-        let to_ascend = current.len() - overlap;
-        let suffix = &path[overlap..];
-
-        if to_ascend == 0 && suffix.is_empty() {
-            return overlap;
-        }
-
-        if to_ascend != 0 {
-            if suffix.is_empty() {
-                // We stop at this ancestor, so any propagated child fact can be
-                // consumed immediately by refresh().
-                self.ascend_raw_known(to_ascend, self.path_exists());
-            } else {
-                // A subsequent descent would invalidate the propagated probe cache.
-                self.ascend_raw(to_ascend);
-            }
-        }
-        if !suffix.is_empty() {
-            self.survival_witness = self
-                .survival_witness
-                .take()
-                .and_then(|witness| witness.descend_to(suffix));
-            self.lhs.descend_to(suffix);
-            self.rhs.descend_to(suffix);
-        }
-
-        self.refresh();
-
-        debug_assert_eq!(self.path(), path,);
-
-        overlap
-    }
 }
 
 impl<V, A, B> ZipperIteration for SubtractZipper<V, A, B>
@@ -1547,6 +1488,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::zipper::Floating;
     use super::*;
     use crate::PathMap;
     use crate::zipper::ReadZipperUntracked;
@@ -1555,20 +1497,20 @@ mod tests {
     use std::fmt::Debug;
 
     type ZipperT<'a, V> =
-        SubtractZipper<V, ReadZipperUntracked<'a, 'static, V>, ReadZipperUntracked<'a, 'static, V>>;
+        SubtractZipper<V, Floating<ReadZipperUntracked<'a, 'static, V>>, Floating<ReadZipperUntracked<'a, 'static, V>>>;
     fn subtract_at<'a, V>(a: &'a PathMap<V>, b: &'a PathMap<V>, path: &[u8]) -> ZipperT<'a, V>
     where
         V: DistributiveLattice + Clone + Send + Sync + Unpin,
     {
-        let lhs = a.read_zipper_at_path(path);
-        let rhs = b.read_zipper_at_path(path);
+        let lhs = Floating::from_at_path(path, a.read_zipper_at_path(path));
+        let rhs = Floating::from_at_path(path, b.read_zipper_at_path(path));
 
         SubtractZipper::new(lhs, rhs)
     }
 
     enum State<V> {
         UnaryNode(u8),
-        NonExistentNode,
+        EmptyRoot,
         Leaf(V),
     }
 
@@ -1623,7 +1565,7 @@ mod tests {
                 State::UnaryNode(expected_child) => {
                     assert_state_impl(zipper, true, None, ByteMask::from(expected_child))
                 }
-                State::NonExistentNode => assert_state_impl(zipper, false, None, ByteMask::EMPTY),
+                State::EmptyRoot => assert_state_impl(zipper, true, None, ByteMask::EMPTY),
                 State::Leaf(expected_value) => {
                     assert_state_impl(zipper, true, Some(expected_value), ByteMask::EMPTY)
                 }
@@ -1639,10 +1581,10 @@ mod tests {
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
         State::UnaryNode(10).assert(&zipper);
 
-        zipper.descend_to_byte(10);
+        zipper.descend_to_existing_byte(10);
         State::UnaryNode(20).assert(&zipper);
 
-        zipper.descend_to_byte(20);
+        zipper.descend_to_existing_byte(20);
         State::Leaf(true).assert(&zipper);
     }
 
@@ -1654,12 +1596,12 @@ mod tests {
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
         State::UnaryNode(10).assert(&zipper);
 
-        zipper.descend_to_byte(10);
+        zipper.descend_to_existing_byte(10);
         State::Leaf(true).assert(&zipper);
 
         zipper.reset();
-        zipper.descend_to_byte(20);
-        State::NonExistentNode.assert(&zipper);
+        assert!(!zipper.descend_to_existing_byte(20));
+        State::UnaryNode(10).assert(&zipper);
     }
 
     #[test]
@@ -1668,18 +1610,18 @@ mod tests {
         let rhs = PathMap::from_iter([(&[10, 20][..], true), (&[10, 30], false), (&[40], false)]);
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        State::NonExistentNode.assert(&zipper);
+        State::EmptyRoot.assert(&zipper);
 
-        zipper.descend_to([10, 20]);
-        State::NonExistentNode.assert(&zipper);
-
-        zipper.reset();
-        zipper.descend_to([10, 30]);
-        State::NonExistentNode.assert(&zipper);
+        zipper.try_descend_to([10, 20]);
+        State::EmptyRoot.assert(&zipper);
 
         zipper.reset();
-        zipper.descend_to_byte(40);
-        State::NonExistentNode.assert(&zipper);
+        zipper.try_descend_to([10, 30]);
+        State::EmptyRoot.assert(&zipper);
+
+        zipper.reset();
+        zipper.descend_to_existing_byte(40);
+        State::EmptyRoot.assert(&zipper);
     }
 
     #[test]
@@ -1690,7 +1632,7 @@ mod tests {
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
         State::UnaryNode(40).assert(&zipper);
 
-        zipper.descend_to_byte(40);
+        zipper.descend_to_existing_byte(40);
         State::Leaf(true).assert(&zipper);
     }
 
@@ -1699,7 +1641,7 @@ mod tests {
         let lhs = PathMap::from_iter([([10], true)]);
         let rhs = PathMap::from_iter([([10], true)]);
 
-        assert!(!subtract_at(&lhs, &rhs, &[]).path_exists());
+        State::EmptyRoot.assert(&subtract_at(&lhs, &rhs, &[]));
     }
 
     #[test]
@@ -1710,14 +1652,12 @@ mod tests {
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
         State::UnaryNode(10).assert(&zipper);
 
-        zipper.descend_to_byte(10);
+        zipper.descend_to_existing_byte(10);
         State::UnaryNode(30).assert(&zipper);
 
-        zipper.descend_to_byte(20);
-        State::NonExistentNode.assert(&zipper);
-
-        zipper.ascend_byte();
-        zipper.descend_to_byte(30);
+        assert!(!zipper.descend_to_existing_byte(20));
+        State::UnaryNode(30).assert(&zipper);
+        zipper.descend_to_existing_byte(30);
         State::Leaf(true).assert(&zipper);
     }
 
@@ -1729,13 +1669,13 @@ mod tests {
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
         State::UnaryNode(10).assert(&zipper);
 
-        zipper.descend_to_byte(10);
+        zipper.descend_to_existing_byte(10);
         State::UnaryNode(20).assert(&zipper);
 
-        zipper.descend_to_byte(20);
+        zipper.descend_to_existing_byte(20);
         State::UnaryNode(30).assert(&zipper);
 
-        zipper.descend_to_byte(30);
+        zipper.descend_to_existing_byte(30);
         State::Leaf(true).assert(&zipper);
     }
 
@@ -1745,7 +1685,7 @@ mod tests {
         let rhs = PathMap::from_iter([([10], true)]);
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        zipper.descend_to([10, 20]);
+        zipper.try_descend_to([10, 20]);
         State::Leaf(false).assert(&zipper);
 
         zipper.ascend_byte();
@@ -1758,7 +1698,7 @@ mod tests {
         let rhs = PathMap::from_iter([([10, 20], false)]);
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        zipper.descend_to([10]);
+        zipper.try_descend_to([10]);
         State::Leaf(true).assert(&zipper);
     }
 
@@ -1771,17 +1711,13 @@ mod tests {
         K: AsRef<[u8]> + Debug,
     {
         let expected = lhs.subtract(rhs);
-        let mut expected_z = expected.read_zipper();
+        let mut expected_z = Floating::new(expected.read_zipper());
 
         for path in paths {
             expected_z.descend_to(path.as_ref());
             let actual = subtract_at(lhs, rhs, path.as_ref());
 
-            assert_eq!(
-                actual.path_exists(),
-                expected_z.path_exists(),
-                "path_exists differs at {path:?}"
-            );
+            assert!(actual.at_root() && actual.path_exists(), "{path:?}");
 
             assert_eq!(
                 actual.is_val(),
@@ -1976,7 +1912,7 @@ mod tests {
         let rhs = PathMap::new();
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        zipper.descend_to_byte(2);
+        zipper.descend_to_existing_byte(2);
         assert!(!zipper.descend_first_k_path(0), "zero-k must not move");
         assert_eq!(zipper.path(), [2]);
     }
@@ -1988,9 +1924,9 @@ mod tests {
 
         let mut zipper = subtract_at(&lhs, &rhs, &[10]);
         assert!(!zipper.descend_first_k_path(2));
-        assert!(!zipper.path_exists(), "cache invalid");
+        assert_eq!(zipper.child_count(), 0, "cache invalid");
         assert!(!zipper.descend_first_k_path(2));
-        assert!(!zipper.path_exists(), "state invalid");
+        assert!(zipper.at_root() && !zipper.is_val(), "state invalid");
     }
 
     #[test]
@@ -1999,8 +1935,8 @@ mod tests {
         let rhs = PathMap::from_iter([([10, 20], 1u64), ([10, 21], 2)]);
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        zipper.descend_to([10, 20]);
-        assert!(!zipper.path_exists(), "state invalid");
+        zipper.try_descend_to([10, 20]);
+        assert!(zipper.at_root() && !zipper.is_val(), "state invalid");
         assert!(!zipper.to_next_k_path(2));
     }
 
@@ -2014,8 +1950,8 @@ mod tests {
 
         for focus in [&[1, 2, 5][..], &[1, 2, 5, 6]] {
             for need_value in [false, true] {
-                let mut actual = subtract_at(&lhs, &rhs, &[]);
-                let mut expected_z = expected.read_zipper();
+                let mut actual = Floating::new(subtract_at(&lhs, &rhs, &[]));
+                let mut expected_z = Floating::new(expected.read_zipper());
                 actual.descend_to(focus);
                 expected_z.descend_to(focus);
                 assert!(!actual.path_exists());
@@ -2040,21 +1976,21 @@ mod tests {
         let expected = lhs.subtract(&rhs);
 
         let mut zipper = subtract_at(&lhs, &rhs, &[]);
-        zipper.descend_to([1]);
+        zipper.try_descend_to([1]);
         let mut cloned = zipper.clone();
         assert_eq!(cloned.path(), &[1]);
         assert_eq!(cloned.child_mask(), zipper.child_mask());
 
-        cloned.descend_to([2, 3]);
+        cloned.try_descend_to([2, 3]);
         assert_eq!(cloned.val(), Some(&1));
         assert_eq!(zipper.path(), &[1]);
 
         zipper.reset();
-        zipper.descend_to([1, 4]);
-        assert!(!zipper.path_exists());
+        assert!(!zipper.try_descend_to([1, 4]));
+        assert!(zipper.at_root());
         assert_eq!(cloned.path(), &[1, 2, 3]);
         let mut expected_z = expected.read_zipper();
-        expected_z.descend_to([1, 2, 3]);
+        expected_z.try_descend_to([1, 2, 3]);
         assert_eq!(cloned.val(), expected_z.val());
     }
 

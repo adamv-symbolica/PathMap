@@ -20,6 +20,7 @@ use crate::zipper::*;
 /// * [`ZipperReadOnlyIteration`]
 /// * [`ZipperReadOnlyValues`]
 /// * [`ZipperValues`]
+/// * [`ZipperFloating`] with `#[poly_zipper_floating]`
 ///
 /// NOTE: This macro does not derive an impl for [`ZipperForking`]
 /// because the mapping between child zipper types and the output type is not always straightforward.
@@ -71,6 +72,25 @@ mod tests {
     #[cfg(feature = "arena_compact")]
     use crate::arena_compact::{ACTMmapZipper, ACTVecZipper, ACTVec};
 
+    #[test]
+    fn floating_enum_preserves_missing_focus_after_failed_sibling_step() {
+        #[derive(PolyZipper)]
+        #[poly_zipper_floating]
+        enum Reader<'trie, V: Clone + Send + Sync + Unpin> {
+            Floating(Floating<ReadZipperUntracked<'trie, 'static, V>>),
+        }
+
+        let map = PathMap::from_iter([(b"one", 1)]);
+        let mut zipper = Reader::Floating(Floating::new(map.read_zipper()));
+        assert!(!zipper.descend_to_check(b"z"));
+        assert_eq!(zipper.to_next_sibling_byte(), None);
+        assert_eq!(zipper.path(), b"z");
+
+        zipper.move_to_path(b"a");
+        assert_eq!(zipper.to_prev_sibling_byte(), None);
+        assert_eq!(zipper.path(), b"a");
+    }
+
     #[cfg(not(feature = "arena_compact"))]
     #[derive(PolyZipper)]
     pub enum TestPolyZipper<'trie, V: Clone + Send + Sync + Unpin = ()> {
@@ -105,7 +125,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path))
+            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path).unwrap())
         }
     );
 
@@ -114,7 +134,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path))
+            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path).unwrap())
         }
     );
 
@@ -123,7 +143,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path))
+            TestPolyZipper::PathMapU(btm.read_zipper_at_path(path).unwrap())
         }
     );
 
@@ -134,7 +154,7 @@ mod tests {
             ACTVec::from_zipper(btm.read_zipper(), |()| 0)
         },
         |act: &mut ACTVec, path: &[u8]| -> _ {
-            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path)))
+            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path).unwrap()))
         }
     );
 
@@ -145,7 +165,7 @@ mod tests {
             ACTVec::from_zipper(btm.read_zipper(), |()| 0)
         },
         |act: &mut ACTVec, path: &[u8]| -> _ {
-            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path)))
+            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path).unwrap()))
         }
     );
 
@@ -156,7 +176,7 @@ mod tests {
             ACTVec::from_zipper(btm.read_zipper(), |()| 0)
         },
         |act: &mut ACTVec, path: &[u8]| -> _ {
-            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path)))
+            TestPolyZipper::ACTVecPrefix(PrefixZipper::new(&[], act.read_zipper_at_path(path).unwrap()))
         }
     );
 
@@ -181,7 +201,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ExprFactor::Specific(btm.clone().into_read_zipper(path))
+            ExprFactor::Specific(btm.clone().into_read_zipper(path).unwrap())
         }
     );
 
@@ -190,7 +210,7 @@ mod tests {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },
         |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ExprFactor::Specific(btm.clone().into_read_zipper(path))
+            ExprFactor::Specific(btm.clone().into_read_zipper(path).unwrap())
         }
     );
 }

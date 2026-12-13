@@ -199,9 +199,9 @@ fn focused_zipper_restores_cursors_and_preserves_outside() {
         out.set_val_at(b"po/old", 82);
         out.set_val_at(b"q", 83);
         let mut l = a.read_zipper();
-        l.descend_to(b"x");
+        assert!(l.try_descend_to(b"x"));
         let mut r = b.read_zipper();
-        r.descend_to(b"y");
+        assert!(r.try_descend_to(b"y"));
         {
             let mut o = out.write_zipper();
             o.descend_to(b"po");
@@ -229,7 +229,7 @@ fn focused_zipper_restores_cursors_and_preserves_outside() {
             if subtract { 4 } else { 3 },
         );
         assert_eq!(vals(&out), expected);
-        let mut empty = b.read_zipper_at_path(b"missing");
+        let mut empty = pathmap::zipper::Floating::from_at_path(b"missing", b.read_zipper_at_path(b"missing"));
         zipper_convex_meet(&mut l, &mut empty, &mut out.write_zipper_at_path(b"po"));
         assert!(empty.path().is_empty());
         assert_eq!(
@@ -333,11 +333,15 @@ fn subtree_reuse_does_not_clone_payloads() {
     assert_eq!(convex_subtract(&a, &shared).val_count(), 0);
     assert_eq!(clones.load(Ordering::Relaxed), 0);
     let mut out = PathMap::new();
+    out.set_val_at([], Counted(clones.clone()));
+    out.set_val_at(b"old", Counted(clones.clone()));
     zipper_convex_meet(
         &mut a.read_zipper(),
         &mut shared.read_zipper(),
         &mut out.write_zipper(),
     );
+    assert!(out.val_at([]).is_none());
+    assert!(out.val_at(b"old").is_none());
     assert_eq!(out.val_count(), 2 * count as usize);
     assert_eq!(clones.load(Ordering::Relaxed), 0);
 }
@@ -349,7 +353,7 @@ fn extracted_subtries_and_empty_bare_shared_roots() {
         source.set_val_at(p, v);
     }
     source.write_zipper_at_path(b"abcdef/bare").create_path();
-    let a = source.read_zipper_at_path(b"abc").make_map();
+    let a = source.read_zipper_at_path(b"abc").unwrap().make_map();
     let mut b = PathMap::<()>::new();
     b.set_val_at(b"def", ());
     b.set_val_at(b"defgh", ());

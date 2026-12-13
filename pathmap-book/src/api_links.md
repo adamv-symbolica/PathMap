@@ -82,10 +82,10 @@
 [`PathObserver`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.PathObserver.html
 [`descend_last_byte`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#method.descend_last_byte
 [`descend_last_path`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperIteration.html#method.descend_last_path
-[`descend_to_byte`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_to_byte
-[`descend_to_existing`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_to_existing
-[`descend_to_val`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_to_val
-[`descend_to`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_to
+[`descend_to_byte`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#method.descend_to_byte
+[`descend_to_existing`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#method.descend_to_existing
+[`descend_to_val`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#method.descend_to_val
+[`descend_to`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#tymethod.descend_to
 [`descend_until`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_until
 [`fork_read_zipper`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperForking.html#tymethod.fork_read_zipper
 [`get_val`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperReadOnlyValues.html#tymethod.get_val
@@ -106,7 +106,7 @@
 [`make_map`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperSubtries.html#tymethod.make_map
 [`meet_2`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperWriting.html#tymethod.meet_2
 [`meet_into`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperWriting.html#tymethod.meet_into
-[`move_to_path`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperPath.html#tymethod.move_to_path
+[`move_to_path`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#method.move_to_path
 [`origin_path_assert_len`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperPathBuffer.html#tymethod.origin_path_assert_len
 [`origin_path`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperAbsolutePath.html#tymethod.origin_path
 [`path_exists_at`]: https://docs.rs/pathmap/latest/pathmap/struct.PathMap.html#method.path_exists_at
@@ -153,3 +153,21 @@
 [`subtract`]: https://docs.rs/pathmap/latest/pathmap/struct.PathMap.html#method.subtract
 [`restrict`]: https://docs.rs/pathmap/latest/pathmap/struct.PathMap.html#method.restrict
 [`join_k_path_into`]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperWriting.html#tymethod.join_k_path_into
+
+[ZipperFloating]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html
+
+[Floating]: https://docs.rs/pathmap/latest/pathmap/zipper/struct.Floating.html
+
+[try_descend_to]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#method.try_descend_to
+
+[descend_to_existing_byte]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#tymethod.descend_to_existing_byte
+
+[descend_to_byte_unchecked]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperMoving.html#method.descend_to_byte_unchecked
+
+[move_to_existing_path]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperPath.html#method.move_to_existing_path
+
+[descend_to]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#tymethod.descend_to
+
+[descend_to_byte]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#method.descend_to_byte
+
+[move_to_path]: https://docs.rs/pathmap/latest/pathmap/zipper/trait.ZipperFloating.html#method.move_to_path

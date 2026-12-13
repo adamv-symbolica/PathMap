@@ -37,12 +37,6 @@ impl ZipperMoving for EmptyZipper {
     fn focus_byte(&self) -> Option<u8> { self.path.last().cloned() }
     fn reset(&mut self) { self.path.truncate(self.path_start_idx) }
     fn val_count(&self) -> usize { 0 }
-    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
-        self.path.extend_from_slice(k.as_ref());
-    }
-    fn descend_to_byte(&mut self, k: u8) {
-        self.path.push(k);
-    }
     fn descend_indexed_byte(&mut self, _idx: usize) -> Option<u8> { None }
     fn descend_first_byte(&mut self) -> Option<u8> { None }
     fn descend_until_observed<Obs: PathObserver>(&mut self, _obs: &mut Obs) -> bool { false }
@@ -70,6 +64,16 @@ impl ZipperMoving for EmptyZipper {
     }
     fn to_next_sibling_byte(&mut self) -> Option<u8> { None }
     fn to_prev_sibling_byte(&mut self) -> Option<u8> { None }
+    fn descend_to_existing_byte(&mut self, _k: u8) -> bool { false }
+}
+
+impl ZipperFloating for EmptyZipper {
+    fn descend_to<K: AsRef<[u8]>>(&mut self, k: K) {
+        self.path.extend_from_slice(k.as_ref());
+    }
+    fn descend_to_byte(&mut self, k: u8) {
+        self.path.push(k);
+    }
 }
 
 impl ZipperPath for EmptyZipper {
@@ -112,9 +116,9 @@ impl<V> ZipperValuesAt<V> for EmptyZipper {
     fn val_at<K: AsRef<[u8]>>(&self, _path: K) -> Option<&V> { None }
 }
 
-impl<V> ZipperForking<V> for EmptyZipper {
-    type ReadZipperT<'a> = EmptyZipper;
-    fn fork_read_zipper<'a>(&'a self) -> Option<Self::ReadZipperT<'a>> { None }
+impl EmptyZipper {
+    /// An empty zipper has no focus to fork.
+    pub fn fork_read_zipper(&self) -> Option<Self> { None }
 }
 
 impl<'a, V: Clone + Send + Sync> ZipperReadOnlyValues<'a, V> for EmptyZipper {

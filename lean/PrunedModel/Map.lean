@@ -143,6 +143,19 @@ keys, with the root. -/
 def paths (t : PrunedMap V) : List Path :=
   Path.sortDedup (([] : Path) :: t.keys.flatMap Path.prefixes)
 
+theorem pathExists_iff_mem_paths (t : PrunedMap V) (p : Path) :
+    t.pathExists p = true ↔ p ∈ t.paths := by
+  simp [pathExists, paths, Path.mem_sortDedup_iff, List.mem_flatMap,
+    Path.mem_prefixes_iff, Path.isPrefixOf_iff]
+
+theorem pathExists_of_prefix (t : PrunedMap V) {p q : Path}
+    (hp : p <+: q) (hq : t.pathExists q = true) : t.pathExists p = true := by
+  simp only [pathExists, Bool.or_eq_true, List.isEmpty_iff, List.any_eq_true,
+    Path.isPrefixOf_iff] at hq ⊢
+  rcases hq with rfl | ⟨k, hk, hq⟩
+  · exact Or.inl (by simpa using hp)
+  · exact Or.inr ⟨k, hk, hp.trans hq⟩
+
 /-- `Zipper::child_mask`: the bytes `b` for which `p ++ [b]` exists.
 
 Read straight off the keys — a child exists iff some key goes through it — which

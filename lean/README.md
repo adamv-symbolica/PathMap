@@ -124,7 +124,7 @@ structure Zip (V : Type) where
 ```
 
 `origin_path() = root ++ path`.  The focus is allowed not to exist — `descend_to`
-moves anywhere — so `path` is an unconstrained list of bytes.
+moves anywhere — so `path` is an unconstrained list of bytes. `Grounded` pairs a zipper with a proof that its focus exists. The PathMap and ACT read states use this type in the interpreter. Its movement operations carry closure proofs, including the depth-first and k-path steppers. Both models prove that a byte selected from the child mask reaches the same focus through checked and unchecked descent. Write cursors and the floating read adapter use the unrestricted cursor.
 
 Two distinctions the model keeps explicit because `pathmap` depends on them:
 
@@ -300,7 +300,8 @@ The op table lives in `Fuzz.lean` (`PathMapModel.Fuzz.step`) and
 
 ```bash
 ./lean/differential.py --random 500            # Lean model vs. the crate
-./lean/differential.py --act   --random 500    # Lean model vs. an ACT read source
+./lean/differential.py --act   --random 500    # Lean model vs. a grounded ACT read source
+./lean/differential.py --floating --random 500  # Lean model vs. Floating<PathMap reader>
 ```
 
 ### Resident children
@@ -344,10 +345,7 @@ that loop, and moving it into the workers removes it from the critical path:
     model    1746    12376    37037    44444
     crate       -        -    36232    45249
 
-Crate mode is the slow one — 897/s at `-j32`, because two hangs per 2000
-inputs each stall for the whole timeout and no amount of parallelism goes below
-that floor.  The hangs are the read zipper's missing at-root guard (finding 3);
-until that is fixed, the timeout is the floor.
+This historical crate measurement included two timeouts per 2,000 inputs from the read zipper's root guard (finding 3, now closed).
 
 Note that changing the generator changed *which* programs a seed produces, so
 runs recorded against an older seed do not reproduce byte for byte.
@@ -682,6 +680,7 @@ invariants in-process after every operation — no oracle needed:
 * `at_root()` agrees with `path().is_empty()`
 * `origin_path() == root_prefix_path() ++ path()`
 * `root_prefix_path()` never changes — **a zipper may not escape its own root**
+* a grounded read focus always exists
 * a value implies the path exists; children imply the path exists
 * `child_count() == |child_mask()|`
 * `val_count()` counts the focus value, and equals it exactly at a leaf

@@ -11,9 +11,10 @@ fn main() {
     // `--check` also asserts the structural invariants after every operation.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let check = args.iter().any(|a| a == "--check");
+    let runner = if args.iter().any(|a| a == "--floating") { run_floating } else { run };
     // Resident mode: one process, many inputs over stdin.  See `serve`.
     if args.iter().any(|a| a == "--server") {
-        serve(check, run);
+        serve(check, runner);
         return;
     }
     // `--repro [--upto N] FILE` prints a standalone Rust program for the input
@@ -43,7 +44,7 @@ fn main() {
     if repro {
         print!("{}", emit_repro(&bytes, upto));
     } else {
-        print!("{}", run(&bytes, check));
+        print!("{}", runner(&bytes, check));
     }
 }
 

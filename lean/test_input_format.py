@@ -118,12 +118,15 @@ class PrunedInputFormatTests(unittest.TestCase):
     def test_pruned_driver_generates_and_saves_pruned_headers(self):
         import pruned_differential  # noqa: F401 -- installs the pruned format
         import differential as D
-        from input_format import PRUNED_MAGIC, pruned_input_header
+        from input_format import PRUNED_LEGACY_NOPS, PRUNED_MAGIC, pruned_input_header
         try:
             source = D.RandomInputs(7, 5, 300)
             for i in range(len(source)):
                 self.assertTrue(source.get(i).startswith(pruned_input_header()))
-            self.assertEqual(D.versioned_input(b"\x01\x02"), pruned_input_header() + b"\x01\x02")
+            legacy = pruned_input_header(PRUNED_LEGACY_NOPS) + b"\x01\x02"
+            self.assertEqual(D.versioned_input(b"\x01\x02"), legacy)
+            recorded = D.RandomInputs(7, 1, 300, selectors=PRUNED_LEGACY_NOPS).get(0)
+            self.assertTrue(recorded.startswith(pruned_input_header(PRUNED_LEGACY_NOPS)))
             blob = PRUNED_MAGIC + (7).to_bytes(2, "little") + b"\x09"
             self.assertEqual(D.versioned_input(blob), blob)
         finally:

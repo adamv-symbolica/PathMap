@@ -97,7 +97,7 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
         o.push_str(&format!("    map1.create_path({});\n", rs_bytes(&r1)));
     }
     o.push_str(&format!(
-        "\n    let mut wz = map0.write_zipper_at_path({});\n    let mut rz = map1.read_zipper_at_path({});\n\n",
+        "\n    let mut wz = map0.write_zipper_at_path({});\n    let mut rz = map1.read_zipper_at_path({}).unwrap();\n\n",
         rs_bytes(&r0),
         rs_bytes(&r1)
     ));
@@ -127,9 +127,9 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
         }
         let line: String = match op {
             0 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
-                   format!("{}.descend_to({});", z!(t), rs_bytes(&p)) }
+                   format!("{}.{}({});", z!(t), if t == 0 { "descend_to" } else { "descend_to_existing" }, rs_bytes(&p)) }
             1 => { let t = g!(d.modn(2)); let b = g!(d.path_byte());
-                   format!("{}.descend_to_byte({b});", z!(t)) }
+                   format!("{}.{}({b});", z!(t), if t == 0 { "descend_to_byte" } else { "descend_to_existing_byte" }) }
             2 => { let t = g!(d.modn(2)); let n = g!(d.modn(8));
                    format!("{}.ascend({n});", z!(t)) }
             3 => { let t = g!(d.modn(2)); format!("{}.ascend_byte();", z!(t)) }
@@ -154,7 +154,7 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
                         "if rz.descend_first_k_path({k}) {{ let mut n = 1; while n < 32 && rz.to_next_k_path({k}) {{ n += 1; }} }}") } }
             17 => { let _t = g!(d.modn(2)); "rz.descend_last_path();".to_string() }
             18 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
-                    format!("{}.move_to_path({});", z!(t), rs_bytes(&p)) }
+                    format!("{}.{}({});", z!(t), if t == 0 { "move_to_path" } else { "move_to_existing_path" }, rs_bytes(&p)) }
             19 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
                     format!("{}.descend_to_existing({});", z!(t), rs_bytes(&p)) }
             20 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
@@ -164,7 +164,7 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
             22 => { let t = g!(d.modn(2)); let n = g!(d.modn(8));
                     format!("{}.descend_until_max_bytes({n});", z!(t)) }
             23 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
-                    format!("{}.descend_to_check({});", z!(t), rs_bytes(&p)) }
+                    format!("{}.{}({});", z!(t), if t == 0 { "descend_to_check" } else { "try_descend_to" }, rs_bytes(&p)) }
             24 => { let t = g!(d.modn(2)); let p = g!(d.path(6));
                     format!("{}.val_at({});", z!(t), rs_bytes(&p)) }
             25 => { let t = g!(d.modn(2));
@@ -213,8 +213,7 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
             54 => { let n = g!(d.modn(4)); let _m = g!(d.path_n(n)); let _ru = g!(d.boolean());
                     "// graft_child_maps: quarantined by the harness (FINDINGS #15)".to_string() }
             55 => { let p = g!(d.path(6));
-                    format!("{{ let mut b = map1.read_zipper_at_path({}); b.descend_to({}); wz.meet_2(&rz, &b); }}",
-                            rs_bytes(&r1), rs_bytes(&p)) }
+                    format!("wz.meet_2(&rz, &rz.trie_ref_at_path({}));", rs_bytes(&p)) }
             56 => { let pr = g!(d.boolean()); format!("wz.remove_subtrie({pr});") }
             57 => { let _t = g!(d.modn(2)); "rz.descend_last_val();".to_string() }
             58 => { let t = g!(d.modn(2)); format!("{}.to_prev_step();", z!(t)) }
@@ -245,6 +244,10 @@ pub fn emit_repro(bytes: &[u8], upto: usize) -> String {
                 let binding = if marks { "_" } else { "v" };
                 format!("{{ let left = wz.make_map(); {call} let canonical: PathMap<u64> = result.iter().map(|(p, {binding})| (p, {value})).collect(); wz.graft_map(canonical); }}")
             }
+            75 => { let p = g!(d.path(6));
+                    format!("let _ = map1.read_zipper_at_path({});", rs_bytes(&p)) }
+            76 => { let i = g!(d.modn(8));
+                    format!("if let Some(b) = rz.child_mask().iter().nth({i}) {{ unsafe {{ rz.descend_to_byte_unchecked(b) }}; }}") }
             _ => "// nop".to_string(),
         };
         o.push_str(&format!("    /* {step:3} */ {line}\n"));

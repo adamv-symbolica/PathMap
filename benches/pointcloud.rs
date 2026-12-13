@@ -14,7 +14,7 @@ use pasture_io::base::{PointReader, SeekToPoint};
 use pasture_io::las::LASReader;
 use pathmap::PathMap;
 use pathmap::utils::BitMask;
-use pathmap::zipper::{ReadZipperUntracked, WriteZipperUntracked, Zipper, ZipperMoving, ZipperReadOnlyValues, ZipperWriting};
+use pathmap::zipper::{ReadZipperUntracked, WriteZipperUntracked, Zipper, ZipperFloating, ZipperMoving, ZipperReadOnlyValues, ZipperWriting};
 
 fn main() {
     let divan = Divan::from_args().sample_count(3);
@@ -359,7 +359,8 @@ impl BTMOctree {
 
         for idx in rz.child_mask().iter() {
             let child_bounds = Octree::child(&bounds, idx as usize);
-            rz.descend_to_byte(idx);
+            // SAFETY: idx came from the child mask at this focus.
+            unsafe { rz.descend_to_byte_unchecked(idx) };
             if !Self::query_rec(rz, child_bounds, query, f) { return false }
             rz.ascend_byte();
         }
@@ -410,7 +411,8 @@ impl BTMOctree {
         order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         for &(_, idx) in &order {
             let child_bounds = Octree::child(&bounds, idx as usize);
-            rz.descend_to_byte(idx);
+            // SAFETY: idx came from the child mask at this focus.
+            unsafe { rz.descend_to_byte_unchecked(idx) };
             Self::knn_rec(rz, child_bounds, query, k, best);
             rz.ascend_byte();
         }

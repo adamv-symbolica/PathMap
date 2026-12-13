@@ -148,11 +148,6 @@ namespace Path
   | nil => simp [isPrefixOf]
   | cons a as ih => simp [isPrefixOf, ih]
 
-theorem isPrefixOf_append (p q : Path) : p ≼ (p ++ q) := by
-  induction p with
-  | nil => simp [isPrefixOf]
-  | cons a as ih => simp [isPrefixOf, ih]
-
 -- `Path.lt_irrefl` now lives in Basic.lean, beside `lt_trans` and `lt_total`.
 
 end Path

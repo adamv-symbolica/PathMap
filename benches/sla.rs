@@ -10,7 +10,7 @@ use pathmap::*;
 use pathmap::morphisms::Catamorphism;
 use pathmap::ring::{AlgebraicResult, Lattice};
 use pathmap::utils::{BitMask, ByteMask, ints::{indices_to_weave, indices_to_bob}};
-use pathmap::zipper::{ReadZipperUntracked, WriteZipperUntracked, Zipper, ZipperMoving, ZipperValues, ZipperWriting};
+use pathmap::zipper::{ReadZipperUntracked, WriteZipperUntracked, Zipper, ZipperFloating, ZipperMoving, ZipperValues, ZipperWriting};
 
 #[derive(Copy, Clone, Debug)]
 #[repr(transparent)]
@@ -173,8 +173,10 @@ fn bob_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f
             let out_b: u8 = Q_proj_out | K_proj_out;
             if QF & i != KF & j { continue }
 
-            Q.descend_to_byte(i);
-            K.descend_to_byte(j);
+            // SAFETY: This byte is in the child mask of each reader being advanced.
+            unsafe { Q.descend_to_byte_unchecked(i) };
+            // SAFETY: This byte is in the child mask of each reader being advanced.
+            unsafe { K.descend_to_byte_unchecked(j) };
             out.descend_to_byte(out_b);
             if depth == 63 {
                 let total = out.get_val_or_set_mut(0f32);
@@ -196,28 +198,39 @@ fn bob_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f
 fn _byte_weave_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f32>, out: &mut WriteZipperUntracked<f32>) {
     let bm = Q.child_mask().and(&K.child_mask());
     for b in bm.iter() {
-        Q.descend_to_byte(b);
-        K.descend_to_byte(b);
+        // SAFETY: This byte is in the child mask of each reader being advanced.
+        unsafe {
+            Q.descend_to_byte_unchecked(b);
+            K.descend_to_byte_unchecked(b);
+        }
         out.descend_to_byte(b);
         let hm = Q.child_mask().and(&K.child_mask());
         for h in hm.iter() {
-            Q.descend_to_byte(h);
-            K.descend_to_byte(h);
+            // SAFETY: This byte is in the child mask of each reader being advanced.
+            unsafe {
+                Q.descend_to_byte_unchecked(h);
+                K.descend_to_byte_unchecked(h);
+            }
             out.descend_to_byte(h);
             let qm = Q.child_mask();
             for q in qm.iter() {
-                Q.descend_to_byte(q);
+                // SAFETY: This byte is in the child mask of each reader being advanced.
+                unsafe { Q.descend_to_byte_unchecked(q) };
                 out.descend_to_byte(q);
                 let km = K.child_mask();
                 for k in km.iter() {
-                    K.descend_to_byte(k);
+                    // SAFETY: This byte is in the child mask of each reader being advanced.
+                    unsafe { K.descend_to_byte_unchecked(k) };
                     out.descend_to_byte(k);
                     let mut acc = 0f32;
                     let mut ran = 0;
                     let dm = Q.child_mask().and(&K.child_mask());
                     for d in dm.iter() {
-                        Q.descend_to_byte(d);
-                        K.descend_to_byte(d);
+                        // SAFETY: This byte is in the child mask of each reader being advanced.
+                        unsafe {
+                            Q.descend_to_byte_unchecked(d);
+                            K.descend_to_byte_unchecked(d);
+                        }
                         acc += unsafe { *Q.val().unwrap() * *K.val().unwrap() };
                         unsafe { COUNT += 1 };
                         ran += 1;
@@ -249,46 +262,65 @@ fn _byte_weave_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUnt
 fn _short_weave_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f32>, out: &mut WriteZipperUntracked<f32>) {
     let bm = Q.child_mask().and(&K.child_mask());
     for b in bm.iter() {
-        Q.descend_to_byte(b);
-        K.descend_to_byte(b);
+        // SAFETY: This byte is in the child mask of each reader being advanced.
+        unsafe {
+            Q.descend_to_byte_unchecked(b);
+            K.descend_to_byte_unchecked(b);
+        }
         out.descend_to_byte(b);
         let hm = Q.child_mask().and(&K.child_mask());
         for h in hm.iter() {
-            Q.descend_to_byte(h);
-            K.descend_to_byte(h);
+            // SAFETY: This byte is in the child mask of each reader being advanced.
+            unsafe {
+                Q.descend_to_byte_unchecked(h);
+                K.descend_to_byte_unchecked(h);
+            }
             out.descend_to_byte(h);
             let qm = Q.child_mask();
             for q in qm.iter() {
-                Q.descend_to_byte(q);
+                // SAFETY: This byte is in the child mask of each reader being advanced.
+                unsafe { Q.descend_to_byte_unchecked(q) };
                 out.descend_to_byte(q);
                 let km = K.child_mask();
                 for k in km.iter() {
-                    K.descend_to_byte(k);
+                    // SAFETY: This byte is in the child mask of each reader being advanced.
+                    unsafe { K.descend_to_byte_unchecked(k) };
                     out.descend_to_byte(k);
 
 
                     let dm = Q.child_mask().and(&K.child_mask());
                     for d in dm.iter() {
-                        Q.descend_to_byte(d);
-                        K.descend_to_byte(d);
+                        // SAFETY: This byte is in the child mask of each reader being advanced.
+                        unsafe {
+                            Q.descend_to_byte_unchecked(d);
+                            K.descend_to_byte_unchecked(d);
+                        }
 
                     let bm = Q.child_mask().and(&K.child_mask());
                     for b in bm.iter() {
-                        Q.descend_to_byte(b);
-                        K.descend_to_byte(b);
+                        // SAFETY: This byte is in the child mask of each reader being advanced.
+                        unsafe {
+                            Q.descend_to_byte_unchecked(b);
+                            K.descend_to_byte_unchecked(b);
+                        }
                         out.descend_to_byte(b);
                         let hm = Q.child_mask().and(&K.child_mask());
                         for h in hm.iter() {
-                            Q.descend_to_byte(h);
-                            K.descend_to_byte(h);
+                            // SAFETY: This byte is in the child mask of each reader being advanced.
+                            unsafe {
+                                Q.descend_to_byte_unchecked(h);
+                                K.descend_to_byte_unchecked(h);
+                            }
                             out.descend_to_byte(h);
                             let qm = Q.child_mask();
                             for q in qm.iter() {
-                                Q.descend_to_byte(q);
+                                // SAFETY: This byte is in the child mask of each reader being advanced.
+                                unsafe { Q.descend_to_byte_unchecked(q) };
                                 out.descend_to_byte(q);
                                 let km = K.child_mask();
                                 for k in km.iter() {
-                                    K.descend_to_byte(k);
+                                    // SAFETY: This byte is in the child mask of each reader being advanced.
+                                    unsafe { K.descend_to_byte_unchecked(k) };
                                     out.descend_to_byte(k);
 
 
@@ -297,8 +329,11 @@ fn _short_weave_attention(Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUn
 
                                         let dm = Q.child_mask().and(&K.child_mask());
                                         for d in dm.iter() {
-                                            Q.descend_to_byte(d);
-                                            K.descend_to_byte(d);
+                                            // SAFETY: This byte is in the child mask of each reader being advanced.
+                                            unsafe {
+                                                Q.descend_to_byte_unchecked(d);
+                                                K.descend_to_byte_unchecked(d);
+                                            }
 
                                             acc += unsafe { *Q.val().unwrap() * *K.val().unwrap() };
                                             unsafe { COUNT += 1 };
@@ -366,21 +401,29 @@ fn query_byte_weave_attention<F : FnMut(&mut ReadZipperUntracked<f32>, &mut Read
     Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f32>, out: &mut WriteZipperUntracked<f32>, depth: usize, mut cb: F) {
     let bm = Q.child_mask().and(&K.child_mask());
     for b in bm.iter() {
-        Q.descend_to_byte(b);
-        K.descend_to_byte(b);
+        // SAFETY: This byte is in the child mask of each reader being advanced.
+        unsafe {
+            Q.descend_to_byte_unchecked(b);
+            K.descend_to_byte_unchecked(b);
+        }
         out.descend_to_byte(b);
         let hm = Q.child_mask().and(&K.child_mask());
         for h in hm.iter() {
-            Q.descend_to_byte(h);
-            K.descend_to_byte(h);
+            // SAFETY: This byte is in the child mask of each reader being advanced.
+            unsafe {
+                Q.descend_to_byte_unchecked(h);
+                K.descend_to_byte_unchecked(h);
+            }
             out.descend_to_byte(h);
             let qm = Q.child_mask();
             for q in qm.iter() {
-                Q.descend_to_byte(q);
+                // SAFETY: This byte is in the child mask of each reader being advanced.
+                unsafe { Q.descend_to_byte_unchecked(q) };
                 out.descend_to_byte(q);
                 let km = K.child_mask();
                 for k in km.iter() {
-                    K.descend_to_byte(k);
+                    // SAFETY: This byte is in the child mask of each reader being advanced.
+                    unsafe { K.descend_to_byte_unchecked(k) };
                     out.descend_to_byte(k);
 
                     if depth == 1 { cb(Q, K, out); }
@@ -407,8 +450,11 @@ fn aggregate_byte_weave_attention<F : FnMut(&mut ReadZipperUntracked<f32>, &mut 
     Q: &mut ReadZipperUntracked<f32>, K: &mut ReadZipperUntracked<f32>, depth: usize, mut cb: F) {
     let dm = Q.child_mask().and(&K.child_mask());
     for d in dm.iter() {
-        Q.descend_to_byte(d);
-        K.descend_to_byte(d);
+        // SAFETY: This byte is in the child mask of each reader being advanced.
+        unsafe {
+            Q.descend_to_byte_unchecked(d);
+            K.descend_to_byte_unchecked(d);
+        }
 
         if depth == 1 { cb(Q, K) }
         else { aggregate_byte_weave_attention(Q, K, depth - 1, cb) }

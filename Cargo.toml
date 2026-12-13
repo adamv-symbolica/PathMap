@@ -1,6 +1,6 @@
 [package]
 name = "pathmap"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -19,7 +19,7 @@ name = "pathmap"
 path = "src/lib.rs"
 
 [dependencies]
-pathmap-derive = { version = "0.3.0", path = "./pathmap-derive" }
+pathmap-derive = { version = "=0.4.0", path = "./pathmap-derive" }
 maybe-dangling = "0.1.1"
 span-timing = { version = "0.1.0" }
 dyn-clone = "1.0.17" # NOTE, we can eliminate this when we eliminate `!slim_ptrs`

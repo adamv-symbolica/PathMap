@@ -26,7 +26,7 @@ where
     bencher.bench_local(|| {
         let mut observed = 0usize;
         for _ in 0..REPEATS {
-            let reader = head.read_zipper_at_borrowed_path(black_box(&path)).unwrap();
+            let reader = head.read_zipper_at_borrowed_path(black_box(&path)).unwrap().unwrap();
             observed += reader.child_count();
         }
         black_box(observed);
@@ -40,10 +40,10 @@ where
     bencher.bench_local(|| {
         let mut observed = 0usize;
         for _ in 0..REPEATS {
-            let reader = head.read_zipper_at_borrowed_path(black_box(path)).unwrap();
-            observed += reader.val().copied().unwrap_or_default();
-            observed += reader.child_count();
-            drop(reader);
+            if let Some(reader) = head.read_zipper_at_borrowed_path(black_box(path)).unwrap() {
+                observed += reader.val().copied().unwrap_or_default();
+                observed += reader.child_count();
+            }
         }
         black_box(observed);
     });
@@ -114,7 +114,7 @@ fn bench_shared_parent_reader_access<const OP: u8>(bencher: Bencher) {
     map.set_val_at([0x22u8, 0x01], 1);
     let head = black_box(&mut map).zipper_head();
     let _writer = head.write_zipper_at_exclusive_path([0x11u8]).unwrap();
-    let reader = head.read_zipper_at_borrowed_path(&[0x22u8]).unwrap();
+    let reader = head.read_zipper_at_borrowed_path(&[0x22u8]).unwrap().unwrap();
     assert_eq!(reader.val(), Some(&22));
     assert_eq!(reader.child_count(), 1);
     bencher.bench_local(|| {
@@ -159,7 +159,7 @@ fn bench_map_reader_access<const OP: u8>(bencher: Bencher) {
     let mut map = PathMap::<usize>::new();
     map.set_val_at([0x22u8], 22);
     map.set_val_at([0x22u8, 0x01], 1);
-    let reader = map.read_zipper_at_path([0x22u8]);
+    let reader = map.read_zipper_at_path([0x22u8]).unwrap();
     assert_eq!(reader.val(), Some(&22));
     assert_eq!(reader.child_count(), 1);
     bencher.bench_local(|| {

@@ -1235,6 +1235,14 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> TrieNode<V, A> 
         (Some(&ALL_BYTES[prefix..=prefix]), cf.rec().map(|cf| cf.as_tagged()))
     }
 
+    fn only_child_from_key(&self, key: &[u8]) -> (Option<&[u8]>, Option<TaggedNodeRef<'_, V, A>>) {
+        if self.values.len() == 1 && key.is_empty() {
+            self.first_child_from_key(key)
+        } else {
+            (None, None)
+        }
+    }
+
     fn node_remove_unmasked_branches(&mut self, key: &[u8], mask: ByteMask, prune_limit: usize) {
         if key.len() > 0 {
             // A one-byte key may name an existing dangling child.  With pruning

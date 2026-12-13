@@ -131,6 +131,7 @@ mod trie_node;
 mod write_zipper;
 mod product_zipper;
 mod empty_zipper;
+mod floating_zipper;
 mod prefix_zipper;
 mod overlay_zipper;
 mod dependent_zipper;
@@ -353,7 +354,7 @@ mod tests {
         assert_eq!(joined.val_at([9u8, 12u8, 0u8]), Some(&12));
 
         let mut rz = joined.read_zipper();
-        rz.descend_to([9u8]);
+        rz.try_descend_to([9u8]);
         assert_eq!(rz.child_count(), 4);
     }
 

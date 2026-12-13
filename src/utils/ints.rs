@@ -384,11 +384,11 @@ mod test {
         let mut buildz = zh.write_zipper_at_exclusive_path(&[0]).unwrap();
         buildz.graft_map(gen_int_range(0, K, 1, ()));
         drop(buildz);
-        let mut z = zh.read_zipper_at_path(&[0]).unwrap();
+        let mut z = zh.read_zipper_at_path(&[0]).unwrap().unwrap();
 
         z.descend_until();
         z.descend_first_byte();
-        let _z2 = zh.read_zipper_at_path(z.origin_path()).unwrap();
+        let _z2 = zh.read_zipper_at_path(z.origin_path()).unwrap().unwrap();
 
         z.to_next_sibling_byte();
         z.ascend_byte();

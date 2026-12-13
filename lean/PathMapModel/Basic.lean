@@ -115,6 +115,43 @@ def Path.stripPrefix : Path → Path → Option Path
   | _ :: _, [] => none
   | a :: as, b :: bs => if a == b then Path.stripPrefix as bs else none
 
+/-- A successful prefix removal decomposes the original path. -/
+theorem Path.append_of_stripPrefix : ∀ (p q r : Path), p.stripPrefix q = some r → q = p ++ r
+  | [], q, r => by simp [Path.stripPrefix]
+  | a :: as, [], r => by simp [Path.stripPrefix]
+  | a :: as, b :: bs, r => by
+      by_cases h : a = b
+      · subst b
+        simp only [Path.stripPrefix, beq_self_eq_true, if_true, List.cons_append, List.cons.injEq,
+          true_and]
+        exact Path.append_of_stripPrefix as bs r
+      · simp [Path.stripPrefix, h]
+
+theorem Path.isPrefixOf_append (p r : Path) : p.isPrefixOf (p ++ r) = true := by
+  induction p with
+  | nil => rfl
+  | cons a p ih => simp [Path.isPrefixOf, ih]
+
+theorem Path.isPrefixOf_iff (p q : Path) : (p ≼ q) = true ↔ p <+: q := by
+  induction p generalizing q with
+  | nil => simp [Path.isPrefixOf]
+  | cons b p ih =>
+      cases q with
+      | nil => simp [Path.isPrefixOf]
+      | cons c q => simp [Path.isPrefixOf, ih, List.cons_prefix_cons]
+
+theorem Path.mem_prefixes_iff (p q : Path) : p ∈ q.prefixes ↔ p <+: q := by
+  simp only [Path.prefixes, List.mem_map, List.mem_range]
+  constructor
+  · rintro ⟨n, _, rfl⟩
+    exact List.take_prefix n q
+  · rintro ⟨r, rfl⟩
+    exact ⟨p.length, by simp; omega, by simp⟩
+
+theorem Path.prefix_of_mem_properPrefixes {p q : Path} (h : p ∈ q.properPrefixes) : p <+: q := by
+  obtain ⟨n, _, rfl⟩ := List.mem_map.mp h
+  exact List.take_prefix n q
+
 /-! ## Lexicographic (depth-first) order
 
 `[] < [0] < [0,0] < [0,255] < [1]`.  A proper prefix always precedes its
@@ -221,6 +258,28 @@ def Path.insertSorted (p : Path) : List Path → List Path
 def Path.sortDedup (ps : List Path) : List Path :=
   ps.foldl (fun acc p => Path.insertSorted p acc) []
 
+private theorem Path.mem_insertSorted (p x : Path) (ps : List Path) :
+    x ∈ p.insertSorted ps ↔ x = p ∨ x ∈ ps := by
+  induction ps with
+  | nil => simp [Path.insertSorted]
+  | cons q qs ih =>
+      by_cases h : p = q
+      · subst q
+        simp [Path.insertSorted]
+      · by_cases hlt : Path.lt p q = true <;>
+          simp [Path.insertSorted, h, hlt, ih, or_left_comm]
+
+private theorem Path.mem_sortDedup_aux (ps acc : List Path) (x : Path) :
+    x ∈ ps.foldl (fun a p => p.insertSorted a) acc ↔ x ∈ ps ∨ x ∈ acc := by
+  induction ps generalizing acc with
+  | nil => simp
+  | cons p ps ih =>
+      simp [ih, Path.mem_insertSorted, or_left_comm, or_assoc]
+
+theorem Path.mem_sortDedup_iff (ps : List Path) (x : Path) :
+    x ∈ Path.sortDedup ps ↔ x ∈ ps := by
+  simp [Path.sortDedup, Path.mem_sortDedup_aux]
+
 /-! ## Byte masks
 
 `ByteMask` is `pathmap`'s 256-bit child mask.  We model it as the sorted,
@@ -234,6 +293,20 @@ def ByteMask.ofList (bs : List UInt8) : ByteMask :=
   (List.range 256).filterMap fun i =>
     let b := UInt8.ofNat i
     if bs.contains b then some b else none
+
+theorem ByteMask.mem_ofList (b : UInt8) (bs : List UInt8) : b ∈ ofList bs ↔ b ∈ bs := by
+  rw [ofList, List.mem_filterMap]
+  constructor
+  · rintro ⟨i, _, hi⟩
+    simp only at hi
+    split at hi
+    · next hc => cases hi; exact List.contains_iff_mem.mp hc
+    · cases hi
+  · intro hb
+    refine ⟨b.toNat, List.mem_range.mpr (UInt8.toNat_lt b), ?_⟩
+    simp only
+    rw [if_pos (by rw [UInt8.ofNat_toNat]; exact List.contains_iff_mem.mpr hb),
+      UInt8.ofNat_toNat]
 
 /-- `ByteMask::count_bits`. -/
 def ByteMask.countBits (m : ByteMask) : Nat := m.length

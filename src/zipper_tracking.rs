@@ -1,3 +1,4 @@
+use crate::zipper::ZipperFloating;
 use std::marker::PhantomData;
 use std::num::NonZero;
 use std::num::NonZeroU32;

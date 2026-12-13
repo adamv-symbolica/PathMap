@@ -33,7 +33,7 @@ pub mod zippy_laws;
 pub mod path_set_laws;
 
 use pathmap::PathMap;
-use pathmap::zipper::{ZipperMoving, ZipperWriting};
+use pathmap::zipper::{ZipperFloating, ZipperMoving, ZipperWriting};
 
 use expr::{Expr, Op, Un, MAX_VARS};
 use laws::{Binding, Ctx, Hyp, Instance};

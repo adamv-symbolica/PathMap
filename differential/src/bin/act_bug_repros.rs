@@ -53,13 +53,15 @@ fn run(name: &str) {
             for path in [&b""[..], b"a", b"aa", b"b", b"zz"] {
                 let mut az = t.read_zipper_u64();
                 let mut pz = m.read_zipper();
-                az.descend_to(path);
-                pz.descend_to(path);
+                let a = az.try_descend_to(path);
+                let p = pz.try_descend_to(path);
+                let a_count = if a { az.val_count() } else { 0 };
+                let p_count = if p { pz.val_count() } else { 0 };
                 println!(
                     "  focus {:8?}: exists={:<5} PathMap val_count={}  ACT val_count={}{}",
-                    String::from_utf8_lossy(path), pz.path_exists(),
-                    pz.val_count(), az.val_count(),
-                    if pz.val_count() == az.val_count() { "" } else { "   <-- differs" },
+                    String::from_utf8_lossy(path), p,
+                    p_count, a_count,
+                    if p_count == a_count { "" } else { "   <-- differs" },
                 );
             }
         }
@@ -94,8 +96,8 @@ fn run(name: &str) {
             m.insert(&[1u8, 0, 0, 0], 5);
             let t = ArenaCompactTree::from_zipper(m.read_zipper(), |&v| v);
             let root = &[1u8, 0][..];
-            let mut pz = m.read_zipper_at_path(root);
-            let mut az = t.read_zipper_at_path_u64(root);
+            let mut pz = m.read_zipper_at_path(root).unwrap();
+            let mut az = t.read_zipper_at_path_u64(root).unwrap();
             // The trigger is a preceding `ascend_until()` at the root.  It is a
             // no-op that returns 0, but it leaves ACT's internal state such that
             // the following `descend_last_path` takes one step too many.  Without

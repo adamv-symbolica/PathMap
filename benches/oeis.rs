@@ -1,12 +1,12 @@
 use std::io::Read;
 use pathmap::PathMap;
-use pathmap::zipper::{Zipper, ZipperValues, ZipperMoving, ZipperPath, ZipperWriting, ZipperCreation};
+use pathmap::zipper::{Zipper, ZipperValues, ZipperMoving, ZipperPath, ZipperWriting, ZipperCreation, ZipperFloating};
 use num::BigInt;
 use divan::{Divan, Bencher, black_box};
 
 const MAX_OFFSET: u8 = 10;
 
-fn drop_symbol_head_byte<Z: ZipperWriting<usize> + Zipper + ZipperMoving + ZipperPath>(loc: &mut Z) {
+fn drop_symbol_head_byte<Z: ZipperWriting<usize> + ZipperFloating + ZipperPath>(loc: &mut Z) {
   let mut it = loc.child_mask().iter();
 
   let p = loc.path().to_vec();
@@ -99,7 +99,7 @@ fn drophead(m: &mut PathMap<usize>) {
     let k = &[i];
     let mut z1 = unsafe{ map_head.write_zipper_at_exclusive_path_unchecked(k) };
 
-    z1.graft(&unsafe { map_head.read_zipper_at_path_unchecked(&[i - 1]) });
+    z1.graft(&unsafe { map_head.read_zipper_at_path_unchecked(&[i - 1]).unwrap() });
     drop_symbol_head_byte(&mut z1);
   }
   drop(map_head);
@@ -107,7 +107,7 @@ fn drophead(m: &mut PathMap<usize>) {
 
 fn count_contents(m: &PathMap<usize>) {
   for i in 0..(MAX_OFFSET + 1) {
-    black_box(m.read_zipper_at_path(&[i]).val_count());
+    black_box(m.read_zipper_at_path(&[i]).unwrap().val_count());
   }
 }
 
